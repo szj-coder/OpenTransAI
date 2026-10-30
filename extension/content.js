@@ -12,7 +12,7 @@
   });
   entries = A.createEntries({ suspended: () => captureHidden || capture?.active || false, onError: error => { if (isTop) showError(error); } });
   if (!A.alive()) return;
-  view = isTop ? A.createPanel({ close, cancel: () => cancelTask(), retry: () => void run({ force: true }).catch(showError), language: code => { if (task) { task.explicitTarget = code; void run({ switching: true }).catch(showError); } }, settings: () => void A.send('OPEN_SETTINGS').catch(showError), capture: () => void beginCapture(), access: () => void A.send('REQUEST_ACCESS', { purpose: 'image', sourceId: task?.source.id }).catch(showError) }) : null;
+  view = isTop ? A.createPanel({ close, cancel: () => cancelTask(), retry: () => void run({ force: true }).catch(showError), language: code => { if (task) { task.explicitTarget = code; void run({ switching: true }).catch(showError); } }, settings: () => void A.send('OPEN_SETTINGS').catch(showError), capture: () => void beginCapture(), access: () => void A.send('REQUEST_ACCESS', { purpose: 'image', sourceId: task?.source.id, intent: task?.id }).catch(showError) }) : null;
   if (!A.alive()) return;
   if (isTop) capture = A.createCapture({ onStart: async () => { entries.hide(); view.pause(true); await A.send('CAPTURE_MODE', { active: true }); }, onCancel: () => { captureIntent = null; if (!A.alive()) return; view.pause(false); void A.send('CAPTURE_MODE', { active: false }).catch(() => {}); }, onAccess: () => void beginCapture(true), onImage: (image, anchor) => { void A.send('CAPTURE_MODE', { active: false }).catch(() => {}); void openSource({ kind: 'screenshot', id: A.uid(), image }, anchor).catch(showError); } });
   function disconnect() { clearInterval(heartbeat); clearInterval(activityTimer); if (port) { const old = port; port = null; try { old.disconnect(); } catch (error) { A.runtimeError(error); } } }
@@ -51,7 +51,14 @@
     if (!A.alive()) return;
     focusBefore = A.isExtensionNode(document.activeElement) ? focusBefore : document.activeElement;
     task = { id: A.uid(), source, kind: source.kind, anchor, defaultLanguage: 'zh-CN', state: source.kind === 'text' ? 'waiting' : 'reading', busy: true, translation: '', previous };
-    openedAt = timestamp(); view.open(task); await run({ reread: true });
+    openedAt = timestamp(); view.open(task);
+    const current = task;
+    if (source.kind === 'image') {
+      try { await A.send('SOURCE_BIND', { sourceId: source.id }); }
+      catch (error) { if (task === current) showError(error); return; }
+      if (task !== current) return;
+    }
+    await run({ reread: true });
   }
   async function run({ force = false, switching = false, reread = false } = {}) {
     if (!A.alive() || !task) return;
@@ -158,11 +165,14 @@
   const receive = (message, _sender, sendResponse) => {
     if (!A.alive()) return;
     const reply = value => { if (A.alive()) { try { sendResponse(value); } catch (error) { A.runtimeError(error); } } };
+    if (message.type === 'STATUS_CHANGED') { if (!message.data.enabled) entries.hide(); reply({ ok: true }); return; }
     if (message.type === 'CAPTURE_VISIBILITY') { captureHidden = message.active; if (captureHidden) entries.hide(); reply({ ok: true }); return; }
     if (message.type === 'HIDE_ENTRY') { entries.claim(message.owner); reply({ ok: true }); return; }
     if (message.type === 'READ_IMAGE') { void entries.read(message.token, message.url).then(reply).catch(() => reply({ code: 'READ', error: '无法读取这张图片，请重试。' })); return true; }
     if (message.type === 'CONTEXT_IMAGE') { void entries.context(message.url).then(() => reply({ ok: true })).catch(error => reply({ ok: false, code: error.code || 'SERVICE', error: error.message })); return true; }
     if (!isTop) return;
+    if (message.type === 'SOURCE_RESOLVE') { reply(task?.source.id === message.sourceId ? { url: task.source.url, token: task.source.token } : null); return; }
+    if (message.type === 'CAPTURE_RESET') { captureIntent = null; captureHidden = false; capture?.cancel(); view.pause(false); if (task) view.notice('后台已重启，请重新框选。'); reply({ ok: true }); return; }
     if (message.type === 'ENTRY_ERROR') {
       if (message.expectedUrl !== location.href) { reply({ ok: false }); return; }
       captureIntent = null; capture?.cancel(); invalidate(); entries.hide();
@@ -176,7 +186,7 @@
     if (message.type === 'BEGIN_CAPTURE') { void beginCapture(); reply({ ok: true }); }
     if (message.type === 'CAPTURE_VERIFY') reply(capture.verify(message.nonce));
     if (message.type === 'ACCESS_FINISHED') {
-      if (message.granted) { if (message.purpose === 'capture') { if (captureIntent && captureIntent === message.intent) void beginCapture(); } else if (task?.source.id === message.sourceId) void run({ reread: true }).catch(showError); }
+      if (message.granted) { if (message.purpose === 'capture') { if (captureIntent && captureIntent === message.intent) void beginCapture(); } else if (task?.source.id === message.sourceId && task.id === message.intent) void run({ reread: true }).catch(showError); }
       reply({ ok: true });
     }
   };

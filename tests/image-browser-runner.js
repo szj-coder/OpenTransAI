@@ -1,5 +1,6 @@
 import { createService } from '/extension/lib/service.js';
 import { DEFAULT_SETTINGS } from '/extension/lib/core.js';
+import { memoryStorage } from '/tests/memory-storage.js';
 const formattedSource = '# Product guide\n\nRead the **important** notes.\n\n## Steps\n\n3. Open the box\n7. Check all items\n\n| Item | Count | Note |\n| --- | ---: | --- |\n| A | 0 | |\n| B | 12 | Ready |\n\n```js\n  const total = 12;\n```\n\n<img src=x onerror=alert(1)> [link](https://example.test)';
 const formattedResult = '# 产品说明\n\n请阅读**重要**说明。\n\n## 操作步骤\n\n3. 打开包装\n7. 检查物品\n\n| 物品 | 数量 | 备注 |\n| --- | ---: | --- |\n| A | 0 | |\n| B | 12 | 就绪 |\n\n```js\n  const total = 12;\n```\n\n<img src=x onerror=alert(1)> [link](https://example.test)';
 const literalResult = '他说 "你好"。\n\n路径：C:\\temp\\file\n\n```json\n{"example":"原样保留"}\n```';
@@ -22,7 +23,7 @@ async function deliver(message, frameId = 0) {
 }
 const api = {
   runtime: { id: sender.id, getURL: path => '/extension/' + path, onMessage: { addListener(fn) { listeners.push({ fn, frameId: 0 }); } } },
-  storage: { local: { setAccessLevel: async () => {}, get: async () => ({ settings: { ...DEFAULT_SETTINGS, apiKey: state.configured ? 'fixture-key' : '', enabled: state.enabled } }), set: async () => {} } },
+  storage: { session: memoryStorage(), local: { setAccessLevel: async () => {}, get: async () => ({ settings: { ...DEFAULT_SETTINGS, apiKey: state.configured ? 'fixture-key' : '', enabled: state.enabled } }), set: async () => {} } },
   permissions: { contains: async () => state.permission },
   tabs: { sendMessage: async (_tab, message, options) => options ? deliver(message, options.frameId ?? (options.documentId === 'iframe-doc' ? 2 : 0)) : (await Promise.all([deliver(message), deliver(message, 2)]))[0], get: async () => ({ ...sender.tab, active: true, url: location.href }), query: async () => [{ ...sender.tab, active: true }] },
   windows: { create: async () => ({ id: 3 }) },
@@ -93,8 +94,8 @@ function makeImage(id, width, height, text) {
 makeImage('small',119,80,'Small picture'); makeImage('short',160,59,'Short picture'); makeImage('boundary',120,60,'Stay curious'); makeImage('large',320,160,'Stay curious. Keep exploring.');
 await Promise.all([...samples.querySelectorAll('img')].map(img => img.decode()));
 // Loaded dynamically to exercise the exact production script order.
-const manifest = await (await fetch('/extension/manifest.json')).json();
-for (const script of manifest.content_scripts[0].js) await import('/extension/' + script);
+const { loadContentScripts } = await import('/tests/content-loader.js');
+await loadContentScripts();
 const root = () => roots.find(r => r.host.id === 'opentransai-root');
 const entry = () => roots.find(r => r.host.id === 'opentransai-entry');
 const assert = (condition, message) => { if (!condition) throw Error(message); };
@@ -245,6 +246,17 @@ document.getElementById('run-tests').onclick = async () => {
   await check('A21 翻译失败重试复用原文', async () => { state.scenario = 'translate-error'; await openImage(); const n = state.requests.length; assert(root().textContent.includes('暂时不可用'), '错误状态缺失'); state.scenario = 'normal'; root().querySelector('[data-action="retry"]').click(); await delay(20); await settled(); assert(state.requests.length === n + 1, '重试重复OCR'); assert(root().querySelector('[data-result]').textContent.includes('保持好奇'), '未恢复'); });
   await check('A26 相同 URL 实际像素变化不命中旧结果', async () => { await openImage(); const n = state.requests.length; state.pixelVersion = 1; await openImage(); assert(state.requests.length === n + 2, '复用过期结果'); const before = state.requests.length; await openImage(); assert(state.requests.length === before, '相同像素未复用'); });
   await check('A20 框选取消恢复原任务', async () => { await openImage(); const before = root().querySelector('[data-result]').textContent, n = state.requests.length; await deliver({ type: 'BEGIN_CAPTURE' }); await until(() => roots.find(r => r.host.id === 'opentransai-capture')?.host.hidden === false); assert(root().host.hidden, '旧浮窗未隐藏'); document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); close(); await delay(30); assert(!root().host.hidden && root().querySelector('[data-result]').textContent === before, '未恢复旧任务'); assert(state.requests.length === n, '取消截图触发了AI'); });
+  await check('后台重启后退出旧框选、恢复原译文并提示重新框选', async () => {
+    await openImage(); const before = root().querySelector('[data-result]').textContent, requests = state.requests.length;
+    await deliver({ type: 'BEGIN_CAPTURE' });
+    const overlay = () => roots.find(r => r.host.id === 'opentransai-capture');
+    await until(() => overlay()?.host.hidden === false); assert(root().host.hidden, '框选前没有隐藏原浮窗');
+    await deliver({ type: 'CAPTURE_RESET' });
+    await until(() => overlay()?.host.hidden === true && !root().host.hidden);
+    assert(root().querySelector('[data-result]').textContent === before, '后台重启丢失已有译文');
+    assert(root().textContent.includes('后台已重启，请重新框选'), '没有提示重新框选');
+    assert(state.requests.length === requests, '后台重启后自动续跑旧任务');
+  });
   await check('截图确认本地裁剪，只发送选区且隐藏全部插件界面', async () => { await openImage(); await deliver({ type: 'BEGIN_CAPTURE' }); const cr = () => roots.find(r => r.host.id === 'opentransai-capture'); await until(() => cr()?.host.hidden === false); const shade = cr().querySelector('.shade'); shade.setPointerCapture = shade.releasePointerCapture = () => {}; assert(cr().querySelector('[data-action="capture-confirm"]').disabled, '空选区可提交'); for (const [type,x,y] of [['pointerdown',50,60],['pointermove',150,140],['pointerup',150,140]]) shade.dispatchEvent(new PointerEvent(type,{clientX:x,clientY:y,pointerId:3,button:0,bubbles:true,composed:true})); cr().querySelector('[data-action="capture-confirm"]').click(); await until(() => !root().host.hidden); await settled(); assert(state.captureHidden, '截图包含插件UI'); assert(root().querySelector('[data-result]').textContent.includes('保持好奇'), '截图译文未显示'); const data = state.requests.filter(r => Array.isArray(r.messages?.[1]?.content)).at(-1).messages[1].content.find(part => part.type === 'image_url').image_url.url; const bitmap = await createImageBitmap(await (await fetch(data)).blob()); assert(bitmap.width === 200 && bitmap.height === 160, `裁剪尺寸错误 ${bitmap.width}x${bitmap.height}`); bitmap.close(); });
   await check('A22 复制失败选中文本并提示手动复制', async () => { await openImage(); const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard'), command = document.execCommand; try { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw Error('denied'); } } }); document.execCommand = () => false; root().querySelector('[data-action="copy"]').click(); await delay(30); assert(root().querySelector('.copy-note').textContent.includes('Ctrl/Cmd+C') && !root().querySelector('.copy-note').hidden, '未提示手动复制'); assert(root().querySelector('.status').textContent !== '已复制', '误报复制成功'); } finally { document.execCommand = command; if (descriptor) Object.defineProperty(navigator, 'clipboard', descriptor); else delete navigator.clipboard; getSelection().removeAllRanges(); } });
   await check('A15 流式阅读停止跟随并可回到最新', async () => { state.scenario = 'long'; state.latency = 500; await startImage(); await until(() => root().querySelector('[data-result]').textContent.length > 100); const body = root().querySelector('.content'); body.scrollTop = 0; body.dispatchEvent(new Event('scroll')); assert(!root().querySelector('[data-action="latest"]').hidden, '没有回到最新'); const position = body.scrollTop; await delay(100); assert(body.scrollTop === position, '强制滚动'); root().querySelector('[data-action="latest"]').click(); assert(body.scrollTop > 0, '未回到最新'); await settled(); });

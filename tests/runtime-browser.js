@@ -34,8 +34,8 @@ const api = { runtime: {
 } };
 if (mode === 'missing-runtime') delete api.runtime;
 Object.defineProperty(window, 'chrome', { value: api, configurable: true });
-const manifest = await (await fetch('/extension/manifest.json')).json();
-for (const path of manifest.content_scripts[0].js) await import('/extension/' + path);
+const { loadContentScripts } = await import('/tests/content-loader.js');
+await loadContentScripts();
 const root = id => roots.find(shadow => shadow.host.id === id);
 const select = () => {
   const sample = document.getElementById('sample'), range = document.createRange(); range.selectNodeContents(sample);

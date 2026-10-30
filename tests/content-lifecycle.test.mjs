@@ -100,6 +100,23 @@ test('outside pointer closes and cancels without restoring old focus or acceptin
   port.disconnected(); await h.flush();
   assert.equal(h.stats().opened, before.opened); assert.equal(h.stats().renders, before.renders);
 });
+test('a late source binding failure cannot open a closed task again', async () => {
+  const h = await controller(); let reject;
+  h.faults.send = type => type === 'SOURCE_BIND' ? new Promise((_resolve, fail) => { reject = fail; }) : { ok: true, data: {} };
+  h.dispatch({ type: 'OPEN_SOURCE', source: { kind: 'image', id: 'binding' } }); await h.flush();
+  const opened = h.stats().opened; h.actions.close(); reject(Object.assign(Error('storage'), { code: 'STORAGE' })); await h.flush();
+  assert.equal(h.stats().opened, opened); assert.equal(h.ports.length, 0);
+});
+test('image access results are bound to the task intent even when the source is reused', async () => {
+  const h = await controller(); await h.open('same-source'); h.actions.access(); await h.flush();
+  const access = h.messages.find(message => message.type === 'REQUEST_ACCESS');
+  h.actions.close(); await h.open('same-source');
+  const before = h.ports.length;
+  h.dispatch({ type: 'ACCESS_FINISHED', purpose: 'image', sourceId: 'same-source', intent: access.intent, granted: true }); await h.flush();
+  assert.equal(h.ports.length, before);
+  h.dispatch({ type: 'ACCESS_FINISHED', purpose: 'image', sourceId: 'same-source', intent: h.task.id, granted: true }); await h.flush();
+  assert.equal(h.ports.length, before + 1);
+});
 
 test('entry failure replaces a running task in the same panel and rejects stale stream updates', async () => {
   const h = await controller(); await h.open();

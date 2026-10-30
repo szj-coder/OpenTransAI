@@ -3,8 +3,8 @@ const output = document.getElementById('results'), feed = document.getElementByI
 const large = document.getElementById('large'), small = document.getElementById('small');
 const metrics = { styles: 0, observers: 0, pixels: 0, messages: [] };
 const nativeStyle = window.getComputedStyle, NativeObserver = window.MutationObserver;
-window.getComputedStyle = (...args) => { metrics.styles++; return nativeStyle(...args); };
-window.MutationObserver = class extends NativeObserver { constructor(callback) { super(callback); metrics.observers++; } };
+window.getComputedStyle = (...args) => { if (new Error().stack.includes('/extension/')) metrics.styles++; return nativeStyle(...args); };
+window.MutationObserver = class extends NativeObserver { constructor(callback) { super(callback); if (new Error().stack.includes('/extension/')) metrics.observers++; } };
 Object.defineProperty(window, 'chrome', { configurable: true, value: { runtime: {
   id: 'performance-fixture',
   getURL: path => '/extension/' + path,

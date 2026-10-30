@@ -1,5 +1,6 @@
 import { createService } from '/extension/lib/service.js';
 import { showEntryDialog } from '/extension/lib/entry-dialog.js';
+import { memoryStorage } from '/tests/memory-storage.js';
 const roots = [], listeners = [], values = { settings: { enabled: true } };
 const attach = Element.prototype.attachShadow;
 Element.prototype.attachShadow = function(options) { const root = attach.call(this, options); roots.push(root); return root; };
@@ -17,20 +18,20 @@ async function deliver(message) {
 }
 const api = {
   runtime: { id: 'fixture', getURL: path => location.origin + '/extension/' + path, onMessage: { addListener(fn) { listeners.push(fn); }, removeListener() {} }, sendMessage: async message => ({ ok: true, data: await service.handle(message, { id: 'fixture', tab, frameId: 0, url: location.href }) }) },
-  storage: { local: { setAccessLevel: async () => {}, get: async () => structuredClone(values), set: async next => Object.assign(values, structuredClone(next)) } },
+  storage: { session: memoryStorage(), local: { setAccessLevel: async () => {}, get: async () => structuredClone(values), set: async next => Object.assign(values, structuredClone(next)) } },
   tabs: { get: async () => tab, sendMessage: async (_id, message) => mode === 'live' ? deliver(message) : missing(), create: async () => { external++; } },
   windows: { create: async () => { external++; } },
   scripting: { executeScript: async options => { injected++; return [{ frameId: 0, result: options.func(...options.args) }]; } },
 };
 Object.defineProperty(window, 'chrome', { configurable: true, value: api });
 const service = createService(api, { fetchImpl: async () => { requests++; throw Error('Unexpected model request'); } });
-const manifest = await (await fetch('/extension/manifest.json')).json();
-for (const file of manifest.content_scripts[0].js) await import('/extension/' + file);
+const { loadContentScripts } = await import('/tests/content-loader.js');
+await loadContentScripts();
 const top = () => roots.find(root => root.host.id === 'opentransai-root');
 const fallback = () => document.getElementById('opentransai-entry-error')?.shadowRoot;
 const cleanup = () => { globalThis.__openTransAIEntryDialogClose?.(); top().querySelector('.close').click(); document.querySelector('iframe')?.remove(); };
 const showMissing = async () => { cleanup(); mode = 'missing'; values.settings.enabled = true; await service.contextClicked(info, tab); };
-const showLive = async () => { cleanup(); mode = 'live'; values.settings.enabled = false; await service.contextClicked(info, tab); };
+const showLive = async () => { cleanup(); await new Promise(done => setTimeout(done, 2)); mode = 'live'; values.settings.enabled = false; await service.contextClicked(info, tab); };
 const showToolbar = () => { cleanup(); const frame = document.createElement('iframe'); frame.title = '工具栏异常弹窗预览'; frame.src = '/preview/popup.html?entryError=7'; document.querySelector('main').append(frame); };
 document.getElementById('show-missing').onclick = showMissing;
 document.getElementById('show-live').onclick = showLive;
@@ -68,5 +69,5 @@ document.getElementById('run-tests').onclick = async () => {
     await showMissing(); const panel = fallback().querySelector('.panel'), r = panel.getBoundingClientRect();
     assert(r.left >= 11 && r.top >= 11 && r.right <= document.documentElement.clientWidth - 11 && r.bottom <= innerHeight - 11, '浮窗越界或安全边距不足'); assert(panel.scrollWidth <= panel.clientWidth + 1, '内容横向溢出');
   });
-  output.textContent += `\n${results.filter(result => result.startsWith('PASS')).length}/${results.length} 通过；运行错误 ${problems.length}`;
+  output.textContent += `\n${results.filter(result => result.startsWith('PASS')).length}/${results.length} 通过；运行错误 ${problems.length}`; output.dataset.complete = 'true';
 };

@@ -12,6 +12,7 @@ function fixture() {
   const api = {
     runtime: { id: sender.id, getURL: path => `chrome-extension://${sender.id}/${path}` },
     permissions: { contains: async () => allowed },
+    tabs: { query: async () => [] },
     storage: {
       local: { setAccessLevel: async () => {}, get: async () => structuredClone(local), set: async next => Object.assign(local, structuredClone(next)) },
       session: {

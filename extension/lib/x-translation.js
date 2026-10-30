@@ -1,7 +1,8 @@
 // X owns the original DOM. Keep its nodes intact and render only our own siblings.
 (() => {
+  const initialize = () => {
   const A = globalThis.OpenTransAIPage, E = globalThis.OpenTransAIErrors;
-  if (!A || !E || A.createXTranslation) return;
+  if (!A?.createInlineProgress || !E || A.createXTranslation) return;
   const HOSTS = ['x.com', 'www.x.com', 'mobile.x.com', 'twitter.com', 'www.twitter.com', 'mobile.twitter.com'];
   const TEXT = '[data-testid="tweetText"]';
   const OWNER = 'article[data-testid="tweet"], [data-testid="quoteTweet"], [role="link"]';
@@ -16,8 +17,16 @@
   };
   const textReference = node => [...node.querySelectorAll('*')].findLast(child => child.textContent.trim() && child.textContent.trim() === node.textContent.trim()) || node;
   const typography = ['font-family', 'font-size', 'font-weight', 'font-style', 'font-stretch', 'font-variant', 'line-height', 'letter-spacing', 'text-transform', 'color'];
+  let typographyBatch = null;
+  const primeTypography = sources => {
+    typographyBatch = new WeakMap();
+    for (const source of sources.filter(Boolean)) if (!typographyBatch.has(source)) {
+      const computed = getComputedStyle(source), values = Object.fromEntries(typography.map(name => [name, computed.getPropertyValue(name)]));
+      typographyBatch.set(source, { getPropertyValue: name => values[name] });
+    }
+  };
   const copyTypography = (target, source) => {
-    const computed = getComputedStyle(source);
+    const computed = typographyBatch?.get(source) || getComputedStyle(source);
     for (const name of typography) target.style.setProperty(name, computed.getPropertyValue(name));
   };
   const nativeAction = node => node && !owned(node) && (originalLabel.test(label(node)) || translateLabel.test(label(node)) || node.getAttribute('data-testid') === 'translateTweet');
@@ -61,14 +70,15 @@
   A.createXTranslation = () => {
     if (instance || !A.alive()) return instance;
     let disposed = false, status = null, statusVersion = 0, timer = null, nativeReference = null, url = location.href;
-    const records = new Map(), cache = new Map(), roots = new Set();
+    const records = new Map(), cache = new Map();
+    const scan = A.createInlineScan(OWNER, schedule);
     const linkStyle = document.createElement('style'); linkStyle.dataset.opentransaiXStyle = '';
     linkStyle.textContent = '[data-opentransai-x-result] a[data-opentransai-x-mention]:hover,[data-opentransai-x-result] a[data-opentransai-x-mention]:focus-visible{text-decoration:underline!important}';
     (document.head || document.documentElement).append(linkStyle);
     const remember = (key, value) => { cache.delete(key); cache.set(key, value); if (cache.size > 100) cache.delete(cache.keys().next().value); };
-    const alive = record => !disposed && A.alive() && records.get(record.body) === record && record.owner.isConnected && identity(record.body) === record.identity;
+    const alive = record => !disposed && A.alive() && records.get(record.body) === record && record.body.isConnected && ownerOf(record.body) === record.owner && identity(record.body) === record.identity;
     function restore(record) {
-      record.result?.remove(); record.result = null; record.mentionLinks = [];
+      record.result?.remove(); record.result = null; record.textNode = null; record.mentionLinks = []; record.state = 'idle';
       if (record.savedDisplay) {
         const { value, priority, hidden } = record.savedDisplay;
         if (record.body.style.getPropertyValue('display') === 'none' && record.body.style.getPropertyPriority('display') === 'important') {
@@ -79,6 +89,7 @@
     }
     function cancel(record) {
       record.version++; record.busy = false;
+      record.progress?.stop(); record.progress = null;
       clearInterval(record.heartbeat); clearInterval(record.watchdog);
       const port = record.port; record.port = null;
       if (port) { try { port.disconnect(); } catch (error) { A.runtimeError(error); } }
@@ -100,24 +111,30 @@
       cancel(record); restore(record); record.host.remove();
       record.owner.removeEventListener('click', record.onNative, true);
       restoreRow(record);
-      records.delete(record.body);
+      scan.unlink(record); records.delete(record.body);
     }
     function render(record) {
-      record.button.textContent = record.busy ? '翻译中…' : record.result ? '显示原文' : record.error ? '重试翻译' : 'AI 翻译';
+      if (!alive(record)) return;
+      record.button.textContent = record.state === 'waiting' ? '取消翻译' : ['streaming', 'ready', 'incomplete'].includes(record.state) ? '显示原文' : record.state === 'error' ? '重试翻译' : 'AI 翻译';
       record.button.title = `OpenTransAI · ${record.button.textContent}`;
       record.button.setAttribute('aria-label', record.button.title);
-      record.button.disabled = record.busy;
+      record.button.disabled = false;
       record.button.setAttribute('aria-busy', String(record.busy));
-      record.button.setAttribute('aria-pressed', String(Boolean(record.result)));
-      record.notice.textContent = record.error || '';
+      record.button.setAttribute('aria-pressed', String(['streaming', 'ready', 'incomplete'].includes(record.state)));
+      const notice = record.busy ? '翻译中…' : record.state === 'incomplete' ? `译文未完成 · ${record.error}` : record.error || '';
+      if (record.notice.textContent !== notice) record.notice.textContent = notice;
+      record.retry.hidden = record.state !== 'incomplete';
       record.settings.hidden = !record.needsSettings;
+      record.result?.setAttribute('aria-busy', String(record.busy));
       record.host.hidden = !status?.enabled;
       place(record);
     }
     function fail(record, error) {
       if (!alive(record)) return;
-      cancel(record); restore(record);
+      record.progress?.flush(); cancel(record);
       if (!alive(record)) return;
+      if (!record.result) restore(record);
+      record.state = record.result ? 'incomplete' : 'error';
       const safe = E.normalizeError(error);
       record.error = error?.code === 'X_ORIGINAL' ? '未能取得帖子原文，请先点击 X 的“显示原文”后重试。' : safe.message;
       record.needsSettings = E.errorRecovery(safe.code, 'text').settings;
@@ -146,22 +163,32 @@
       }
       result.append(document.createTextNode(translation.slice(offset)));
     }
-    function show(record, translation) {
-      restore(record);
-      const result = document.createElement('div'); result.id = `opentransai-x-result-${record.taskId}`; result.dataset.opentransaiXResult = '';
-      result.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere;';
-      copyTypography(result, record.body);
-      result.dir = 'auto'; result.setAttribute('role', 'status'); appendTranslation(record, result, translation);
-      result.addEventListener('click', event => event.stopPropagation());
-      record.body.after(result); record.result = result;
-      record.savedDisplay = { value: record.body.style.getPropertyValue('display'), priority: record.body.style.getPropertyPriority('display'), hidden: record.body.hidden };
-      record.body.hidden = true; record.body.style.setProperty('display', 'none', 'important');
+    function show(record, translation, final = false) {
+      if (!alive(record)) return;
+      if (!record.result) {
+        const result = document.createElement('div'); result.id = `opentransai-x-result-${record.taskId}`; result.dataset.opentransaiXResult = '';
+        result.style.cssText = 'white-space:pre-wrap;overflow-wrap:anywhere;';
+        result.dir = 'auto'; result.setAttribute('role', 'region'); result.setAttribute('aria-label', 'OpenTransAI · 译文'); result.setAttribute('aria-live', 'off');
+        record.textNode = document.createTextNode(''); result.append(record.textNode); record.mentionLinks = [];
+        result.addEventListener('click', event => event.stopPropagation());
+        record.body.after(result); record.result = result;
+        record.savedDisplay = { value: record.body.style.getPropertyValue('display'), priority: record.body.style.getPropertyPriority('display'), hidden: record.body.hidden };
+        record.body.hidden = true; record.body.style.setProperty('display', 'none', 'important');
+      }
+      if (final) {
+        record.result.replaceChildren(); record.mentionLinks = []; record.textNode = null;
+        appendTranslation(record, record.result, translation);
+      } else {
+        const node = record.textNode;
+        if (translation.startsWith(node.data)) node.appendData(translation.slice(node.length)); else node.replaceData(0, node.length, translation);
+      }
       render(record);
     }
     function place(record) {
       // X may briefly clear a control's label while updating it. Keep the known
       // control as the anchor until it leaves this post instead of jumping above it.
       const detected = nativeFor(record.body);
+      if (detected) nativeReference = detected;
       const native = detected || (record.native?.isConnected && ownerOf(record.native) === record.owner ? record.native : null);
       record.native = native;
       const attribution = native ? null : attributionFor(record.body);
@@ -224,12 +251,13 @@
         throw { code: 'X_ORIGINAL' };
       } finally { record.acquiring = false; schedule(record.owner); }
     }
-    async function toggle(record) {
-      if (!alive(record) || record.busy) return;
-      if (record.result) { restore(record); render(record); return; }
-      cancel(record); const version = record.version;
-      const valid = () => alive(record) && version === record.version;
-      record.busy = true; record.error = ''; record.needsSettings = false; render(record);
+    async function toggle(record, retry = false) {
+      if (!alive(record) || (retry && record.busy)) return;
+      if (!retry && ['waiting', 'streaming', 'ready', 'incomplete'].includes(record.state)) { cancel(record); restore(record); record.error = ''; record.needsSettings = false; render(record); return; }
+      const force = retry || record.state === 'error';
+      cancel(record); restore(record); const version = record.version;
+      const valid = () => alive(record) && version === record.version && (record.acquiring || textOf(record.body) === record.snapshot);
+      record.state = 'waiting'; record.busy = true; record.error = ''; record.needsSettings = false; render(record);
       try {
         const current = await refreshStatus();
         if (!valid()) return;
@@ -241,18 +269,22 @@
         if (text.length > 12000) throw { code: 'LIMIT' };
         record.snapshot = text;
         const key = JSON.stringify([record.identity, text, current.defaultLanguage, current.configRevision]);
-        if (cache.has(key)) { const value = cache.get(key); remember(key, value); record.busy = false; show(record, value); return; }
+        if (!force && cache.has(key)) { const value = cache.get(key); remember(key, value); record.busy = false; record.state = 'ready'; show(record, value, true); return; }
         const stream = A.connect({ name: 'translation' }); record.port = stream;
         record.requestId = A.uid(); const requestId = record.requestId;
+        record.progress = A.createInlineProgress({ isCurrent: valid, render: text => { record.state = 'streaming'; show(record, text); } });
         let finished = false, activity = Date.now();
         stream.onMessage.addListener(message => {
           if (!valid() || finished || message.requestId !== requestId) return;
           activity = Date.now();
-          if (message.type === 'DONE') {
+          if (message.type === 'PROGRESS') { record.progress.push(message.data?.translation); }
+          else if (message.type === 'DONE') {
             finished = true;
-            if (typeof message.data?.translation !== 'string' || !message.data.translation.trim()) { fail(record, { code: 'FORMAT' }); return; }
+            if (typeof message.data?.translation !== 'string' || !message.data.translation.trim() || message.data.translation.length > 100000) { fail(record, { code: 'FORMAT' }); return; }
             const translation = message.data.translation;
-            cancel(record); remember(key, translation); show(record, translation);
+            record.progress.flush(translation); cancel(record);
+            if (!alive(record)) return;
+            remember(key, translation); record.state = 'ready'; show(record, translation, true);
           } else if (message.type === 'ERROR') { finished = true; fail(record, E.fromResponse(message)); }
         });
         stream.onDisconnect.addListener(() => {
@@ -267,40 +299,47 @@
     }
     function create(body) {
       const owner = ownerOf(body);
-      if (!owner || !textOf(body) || owned(body)) return;
+      if (!owner || !textOf(body) || owned(body) || !scan.near(owner)) return;
       // Native show-original may replace the body before the awaiting task rebinds it.
       if ([...records.values()].some(record => record.acquiring && record.owner === owner && record.identity === identity(body))) return;
       const taskId = A.uid(), host = document.createElement('span'); host.id = `opentransai-x-entry-${taskId}`; host.dataset.opentransaiXEntry = '';
       host.style.cssText = 'display:inline-flex;vertical-align:baseline;max-width:100%;';
       const shadow = host.attachShadow({ mode: 'open' }), style = document.createElement('style');
       style.textContent = '*{box-sizing:border-box}span{display:inline-flex;align-items:baseline;gap:4px 8px;flex-wrap:wrap;max-width:100%;font:inherit;color:inherit;letter-spacing:inherit;text-transform:inherit}button{font:inherit;line-height:inherit;color:inherit;letter-spacing:inherit;text-transform:inherit;background:transparent;border:0;padding:0;margin:0;cursor:pointer;text-align:start}button:hover{text-decoration:underline}button:focus-visible{outline:2px solid currentColor;outline-offset:2px;border-radius:2px}button:disabled{cursor:wait;opacity:.65;text-decoration:none}[hidden]{display:none!important}.notice{color:inherit;opacity:.8;font-size:12px}';
-      const line = document.createElement('span'), button = document.createElement('button'), notice = document.createElement('span'), settings = document.createElement('button');
-      button.type = settings.type = 'button'; notice.className = 'notice'; notice.setAttribute('role', 'status'); settings.textContent = '打开设置'; settings.hidden = true;
-      line.append(button, notice, settings); shadow.append(style, line);
-      const record = { body, owner, identity: identity(body), taskId, host, button, notice, settings, snapshot: textOf(body), version: 0, busy: false };
+      const line = document.createElement('span'), button = document.createElement('button'), notice = document.createElement('span'), settings = document.createElement('button'), retry = document.createElement('button');
+      button.type = settings.type = retry.type = 'button'; notice.className = 'notice'; notice.setAttribute('role', 'status'); notice.setAttribute('aria-atomic', 'true'); settings.textContent = '打开设置'; settings.hidden = true; retry.textContent = '重试翻译'; retry.hidden = true;
+      line.append(button, notice, retry, settings); shadow.append(style, line);
+      const record = { body, owner, identity: identity(body), taskId, host, button, notice, settings, retry, state: 'idle', snapshot: textOf(body), version: 0, busy: false };
       for (const type of ['click', 'pointerdown', 'mouseup', 'keydown']) host.addEventListener(type, event => event.stopPropagation());
       button.addEventListener('click', () => void toggle(record));
+      retry.addEventListener('click', () => {
+        const focused = shadow.activeElement === retry;
+        void toggle(record, true);
+        if (focused && alive(record)) button.focus({ preventScroll: true });
+      });
       settings.addEventListener('click', () => { if (alive(record)) void A.send('OPEN_SETTINGS').catch(error => fail(record, error)); });
       record.onNative = event => {
         const target = event.target?.closest?.('button,[role="button"]');
         if (!record.acquiring && target && target === nativeFor(record.body)) { cancel(record); restore(record); record.error = ''; record.needsSettings = false; render(record); }
       };
-      owner.addEventListener('click', record.onNative, true); records.set(body, record); render(record);
+      owner.addEventListener('click', record.onNative, true); records.set(body, record); scan.link(record); render(record);
     }
     function reconcile() {
       timer = null;
       if (disposed || !A.alive()) return;
-      nativeReference = [...document.querySelectorAll('button,[role="button"]')].find(node => ownerOf(node) && nativeAction(node)) || null;
-      if (location.href !== url) { url = location.href; for (const record of [...records.values()]) remove(record); roots.add(document); }
-      for (const record of [...records.values()]) {
+      if (!nativeReference?.isConnected) nativeReference = null;
+      if (location.href !== url) { url = location.href; for (const record of [...records.values()]) remove(record); scan.add(document); }
+      const { pending, affected } = scan.take(records);
+      primeTypography([...affected].flatMap(record => [record.body, nativeFor(record.body)].filter(Boolean).map(node => node === record.body ? node : textReference(node))));
+      for (const record of affected) {
         if (record.acquiring && record.owner.isConnected) continue;
-        if (!record.body.isConnected || !record.owner.isConnected || ownerOf(record.body) !== record.owner || identity(record.body) !== record.identity || !status?.enabled) { if (record.body.isConnected) roots.add(record.body); remove(record); continue; }
+        if (!record.body.isConnected || !record.owner.isConnected || ownerOf(record.body) !== record.owner || identity(record.body) !== record.identity || !status?.enabled) { if (record.body.isConnected) scan.add(record.body); remove(record); continue; }
         const text = textOf(record.body);
         if (text !== record.snapshot) { cancel(record); restore(record); record.snapshot = text; record.error = ''; record.needsSettings = false; render(record); }
         if (!text) { remove(record); continue; }
         place(record);
       }
-      const pending = [...roots]; roots.clear();
+      typographyBatch = null;
       if (!status?.enabled) return;
       for (const root of pending) {
         if (root !== document && !root.isConnected) continue;
@@ -310,7 +349,7 @@
     }
     function schedule(root = document) {
       if (disposed) return;
-      roots.add(root);
+      scan.add(root);
       if (timer === null) timer = setTimeout(reconcile, 40);
     }
     function applyStatus(next) {
@@ -334,7 +373,11 @@
           // Ignore our result rendering, but repair entry moves/removals by X.
           if (nodes.every(node => owned(node)) && !nodes.some(node => node.nodeType === 1 && node.matches('[data-opentransai-x-entry]'))) continue;
         }
-        schedule(change.target.nodeType === 1 ? change.target : change.target.parentElement);
+        const target = change.target.nodeType === 1 ? change.target : change.target.parentElement;
+        if (change.type === 'childList') {
+          const owner = target?.closest?.(OWNER); if (owner) schedule(owner);
+          for (const node of [...change.addedNodes, ...change.removedNodes]) if (node.nodeType === 1 && !owned(node)) schedule(node);
+        } else schedule(target);
       }
     });
     observer.observe(document, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['lang', 'href', 'data-testid', 'aria-label'] });
@@ -351,7 +394,7 @@
       observer.disconnect(); themeObserver.disconnect(); clearTimeout(timer);
       for (const record of [...records.values()]) remove(record);
       linkStyle.remove();
-      cache.clear(); roots.clear();
+      cache.clear(); scan.clear();
       try { chrome.runtime.onMessage.removeListener(receive); } catch { /* Runtime may already be gone. */ }
       window.removeEventListener('focus', focus); window.removeEventListener('popstate', navigate); window.removeEventListener('pagehide', pagehide);
       document.removeEventListener('visibilitychange', visibility); instance = null;
@@ -364,4 +407,6 @@
     return instance;
   };
   if (window === window.top && location.protocol === 'https:' && HOSTS.includes(location.hostname)) A.createXTranslation();
+  };
+  if (globalThis.OpenTransAIPage) initialize(); else globalThis.OpenTransAIBoot.wait(initialize);
 })();

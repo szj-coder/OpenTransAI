@@ -1,5 +1,6 @@
-import { TranslationError, partialTranslation, streamResponse } from './stream.js';
+import { TranslationError, streamResponse } from './stream.js';
 import { describeLanguageMismatch, describeOutput } from './diagnostics.js';
+import { createPreviewParser } from './preview-parser.js';
 
 export const LANGUAGES = {
   'zh-CN': '简体中文', 'zh-TW': '繁體中文', en: 'English', ja: '日本語', ko: '한국어',
@@ -281,9 +282,11 @@ export async function translate(text, rawSettings, { fetchImpl = globalThis.fetc
     if ((onProgress || onPhase || onActivity) && response.headers.get('content-type')?.includes('text/event-stream')) {
       diagnostic.step = 'stream';
       let previous = '';
+      const previewParser = createPreviewParser();
+      let languages;
       const raw = await streamResponse(response, settings.provider, {
         signal: controller.signal, activity() { activity(); onActivity?.(); }, phase,
-        progress(raw) {
+        progress(raw, delta) {
           if (controller.signal.aborted) throw controller.signal.reason;
           let preview;
           if (options.imageLayout) {
@@ -292,9 +295,10 @@ export async function translate(text, rawSettings, { fetchImpl = globalThis.fetc
             if (!text.trim()) return;
             preview = imageTranslationResult(text, options);
           } else {
-            const value = partialTranslation(raw);
+            const value = previewParser.push(delta);
             if (!value?.sourceLanguage || !value.targetLanguage || !value.translation) return;
-            preview = parseTranslation(JSON.stringify(value), settings.defaultLanguage, options);
+            languages ||= parseTranslation(JSON.stringify({ ...value, translation: 'preview' }), settings.defaultLanguage, options);
+            preview = { sourceLanguage: languages.sourceLanguage, targetLanguage: languages.targetLanguage, translation: value.translation.trim() };
           }
           if (preview.translation !== previous) { previous = preview.translation; onProgress?.(preview); }
         },

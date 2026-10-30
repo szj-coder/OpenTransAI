@@ -61,16 +61,25 @@
 
 本地存储不是加密密钥链，请勿将真实 API Key 提交到仓库。请求失败时，可从设置页右上角打开 **诊断日志**；日志仅本地保存，不记录 Key、原文、译文或图片。
 
+活动图片句柄及授权域名会在受限的 `chrome.storage.session` 中暂存，用于后台停止后的恢复；不保存完整来源 URL、图片、原文或译文。授权请求五分钟过期，导航和关闭时清理；浏览器退出或扩展重载、更新、停用后会话存储清空。模型请求不自动重放，旧截图要求重新框选。
+
 ## 开发
 
-原生 HTML、CSS 和 JavaScript，采用 Manifest V3，无第三方运行依赖。需要 **Node.js 18+**；打包另需系统 `zip` 命令，无需 `npm install`。
+原生 HTML、CSS 和 JavaScript，采用 Manifest V3，无第三方运行依赖。开发需要 **Node.js 22+**（`.nvmrc` 默认 24）；打包另需系统 `zip` 和 `unzip`。浏览器验收先运行 `npm ci` 和 `npx --no-install playwright install chromium`。Playwright 仅为开发依赖，不进入扩展包。
 
 ```sh
 npm test         # 单元测试
 npm run check    # 清单、语法、CSP 与资源检查
 npm run preview  # 交互预览：http://127.0.0.1:4173/
-npm run package  # 输出 dist/OpenTransAI/ 和 dist/OpenTransAI.zip
+npm run package  # 快速检查、打包并逐文件核对产物
+npm run test:browser   # 模拟页面自动回归
+npm run test:extension # 独立 Chromium 中的真实 MV3 验收
+npm run verify        # 完整验收；通过后更新 dist
 ```
+
+打包先在临时目录核对版本、文件清单、ZIP 完整性与 SHA-256，通过后替换 dist；失败保留上一份产物。`BUILD_INFO.json` 记录版本、提交、dirty 状态及源码摘要，ZIP 摘要见 `dist/OpenTransAI.zip.sha256`。快速打包不代表浏览器验收通过；完整记录见 `test-results/verification.json`。验收期间源码变化会使整轮失败。
+
+GitHub Actions 在 PR、main 推送及手动触发时，以 Node 24 执行完整验收，保留七天测试结果及失败截图、trace，不自动发布。自动验收只使用独立测试 profile 和本地模拟服务；原生权限弹窗、工具栏右键菜单、activeTab 操作及 Chrome 123 实机兼容性见[验收清单](docs/optimization-verification.md)。
 
 预览使用模拟 AI 响应，请勿填写真实 Key。使用打包产物时，解压 ZIP 后加载其中的 `OpenTransAI` 文件夹。
 

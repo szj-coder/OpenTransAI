@@ -9,17 +9,17 @@ const trusted = { id: 'extension', url: 'chrome-extension://extension/popup.html
 const request = (taskId, requestId = taskId) => ({ type: 'TRANSLATE', scope: 'x-post', taskId, requestId, text: 'Hello' });
 function fixture() {
   let settings = { ...DEFAULT_SETTINGS, apiKey: 'secret-fixture' }, revision = 'initial';
-  const calls = [], notifications = [];
+  const calls = [], notifications = [], tabs = [7].map(id => ({ id }));
   const api = { runtime: { id: 'extension', getURL: p => 'chrome-extension://extension/' + p },
     storage: { local: { setAccessLevel: async () => {}, get: async () => ({ settings, configurationRevision: revision }), set: async value => { settings = value.settings; revision = value.configurationRevision; } } },
     permissions: { contains: async () => true },
-    tabs: { sendMessage: async (...args) => notifications.push(args) },
+    tabs: { query: async () => tabs, sendMessage: async (...args) => notifications.push(args) },
   };
   const service = createService(api, { fetchImpl: async (_url, init) => new Promise((resolve, reject) => {
     calls.push({ signal: init.signal, finish: () => resolve(new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ sourceLanguage: 'en', targetLanguage: 'zh-CN', translation: '你好' }) } }] }))) });
     init.signal.addEventListener('abort', () => reject(Object.assign(Error('cancel'), { name: 'AbortError' })), { once: true });
   }) });
-  return { service, calls, notifications, start: (message, origin = sender) => service.handle(message, origin).then(data => ({ data }), error => ({ error })) };
+  return { service, calls, notifications, tabs, start: (message, origin = sender) => service.handle(message, origin).then(data => ({ data }), error => ({ error })) };
 }
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
@@ -80,7 +80,7 @@ test('settings and enable changes notify registered X pages using public status 
   assert(f.notifications.every(([tab, msg]) => tab === 7 && msg.type === 'STATUS_CHANGED' && msg.data.enabled === false));
   assert.notEqual(f.notifications[0][1].data.configRevision, f.notifications[1][1].data.configRevision);
   assert.doesNotMatch(JSON.stringify(f.notifications), /secret|apiKey|baseUrl/);
-  f.service.forgetTab(7);
+  f.tabs.length = 0; f.service.forgetTab(7);
   await f.service.handle({ type: 'SET_ENABLED', enabled: true }, trusted);
   assert.equal(f.notifications.length, 2);
 });

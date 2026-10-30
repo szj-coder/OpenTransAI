@@ -9,6 +9,7 @@
   const retire = () => {
     if (retired) return;
     retired = true;
+    globalThis.OpenTransAIBoot?.stop();
     for (const dispose of cleanup) { try { dispose(); } catch { /* A dead runtime must not prevent remaining local cleanup. */ } }
     cleanup.clear();
   };
@@ -99,4 +100,5 @@
     const dataUrl = await new Promise((resolve, reject) => { const reader = new FileReader(); reader.onload = () => resolve(reader.result); reader.onerror = reject; reader.readAsDataURL(value); });
     return { dataUrl, width: canvas.width, height: canvas.height };
   };
+  globalThis.OpenTransAIBoot?.start();
 })();

@@ -2,13 +2,22 @@
   "name": "opentransai",
   "version": "1.0.0",
   "private": true,
+  "license": "PolyForm-Noncommercial-1.0.0",
   "type": "module",
   "description": "A minimal bring-your-own-key Chrome translation extension",
   "scripts": {
     "test": "node --test tests/*.test.mjs",
     "check": "node scripts/check.mjs",
     "package": "node scripts/package.mjs",
-    "preview": "node scripts/preview.mjs"
+    "preview": "node scripts/preview.mjs",
+    "test:browser": "playwright test --project=browser",
+    "test:extension": "playwright test --project=extension",
+    "verify": "node scripts/verify.mjs"
   },
-  "engines": { "node": ">=18" }
+  "engines": {
+    "node": ">=22"
+  },
+  "devDependencies": {
+    "@playwright/test": "1.64.1"
+  }
 }

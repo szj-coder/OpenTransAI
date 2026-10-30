@@ -10,6 +10,8 @@ async function walk(dir) {
   return (await Promise.all(entries.map(entry => entry.isDirectory() ? walk(resolve(dir, entry.name)) : [resolve(dir, entry.name)]))).flat();
 }
 const manifest = JSON.parse(await readFile(resolve(extension, 'manifest.json'), 'utf8'));
+assert(Number(process.versions.node.split('.')[0]) >= 22, 'Development tools require Node.js 22+');
+assert.equal(JSON.parse(await readFile(resolve(root, 'package.json'), 'utf8')).version, manifest.version, 'Package and manifest versions differ');
 assert.equal(manifest.manifest_version, 3);
 assert.equal(manifest.background.type, 'module');
 const resources = [manifest.background.service_worker, manifest.action.default_popup,

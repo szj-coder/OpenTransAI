@@ -1,17 +1,38 @@
 import { imageOrigin, readRemoteImage, cropCapture } from './images.js';
 import { entryReason, sendEntryMessage } from './entry-errors.js';
+import { createBrowserState } from './browser-state.js';
 
 const fail = (message, code) => { throw Object.assign(new Error(message), { code }); };
 const uid = () => crypto.randomUUID();
 export function createBrowserActions(api, { readStatus, requireTrusted, runOperation, fetchImpl }) {
   const sources = new Map(), pending = new Map(), temporary = new Map(), capturing = new Set();
+  const session = createBrowserState(api.storage.session);
+  let recovery;
+  const recover = () => recovery ||= session.read(state => state.capturing).then(async previous => {
+    if (!previous.length) return;
+    await session.update(state => { state.capturing = []; });
+    await Promise.all(previous.map(({ tabId, documentId }) => api.tabs.sendMessage(tabId, { type: 'CAPTURE_RESET' }, documentId ? { documentId } : { frameId: 0 }).catch(() => {})));
+    await Promise.all(previous.map(({ tabId }) => api.tabs.sendMessage(tabId, { type: 'CAPTURE_VISIBILITY', active: false }).catch(() => {})));
+  }).catch(error => { recovery = null; throw error; });
   let captureRevision = 0;
   const captureChanged = () => { captureRevision++; };
   const topMessage = (tabId, message) => api.tabs.sendMessage(tabId, message, { frameId: 0 });
   const entryMessage = (tabId, message, frameId = 0) => sendEntryMessage(api, tabId, message, frameId);
-  const sourceFor = (id, sender) => {
-    const source = sources.get(id);
-    if (!source || source.tabId !== sender.tab?.id || sender.frameId !== 0) fail('图片来源已失效，请重新选择图片。', 'IMAGE_READ');
+  const sourceFor = async (id, sender, bind = false) => {
+    let source = sources.get(id) || await session.read(state => state.sources.find(item => item.id === id));
+    if (!source || source.tabId !== sender.tab?.id || sender.frameId !== 0 || (source.ownerDocumentId && source.ownerDocumentId !== sender.documentId)) fail('图片来源已失效，请重新选择图片。', 'IMAGE_READ');
+    if (bind || (!source.ownerDocumentId && sources.has(id))) {
+      source = { ...source, ownerDocumentId: sender.documentId };
+      await session.update(state => { state.sources = state.sources.map(item => item.id === id ? { ...item, ownerDocumentId: sender.documentId } : item); });
+      sources.set(id, source);
+    }
+    if (!bind && !source.url) {
+      if (!source.ownerDocumentId) fail('图片来源已失效，请重新选择图片。', 'IMAGE_READ');
+      let value;
+      try { value = await api.tabs.sendMessage(source.tabId, { type: 'SOURCE_RESOLVE', sourceId: id }, { documentId: source.ownerDocumentId }); } catch { /* A navigated document cannot restore a handle. */ }
+      if (typeof value?.url !== 'string' || !value.url || value.url.length > 6_000_000 || value.token !== source.token) fail('图片来源已失效，请重新选择图片。', 'IMAGE_READ');
+      source = { ...source, url: value.url }; sources.set(id, source);
+    }
     return source;
   };
   const enabled = async () => { if (!(await readStatus()).enabled) fail('翻译功能已关闭，请在扩展菜单中开启。', 'DISABLED'); };
@@ -28,11 +49,16 @@ export function createBrowserActions(api, { readStatus, requireTrusted, runOpera
       for (const old of previous.slice(0, Math.max(0, previous.length - 3))) sources.delete(old.id);
       sources.set(source.id, source);
     }
+    if (source.kind === 'image') await session.update(state => {
+      state.sources = state.sources.filter(item => item.id !== source.id && (item.tabId !== source.tabId || sources.has(item.id)));
+      state.sources.push(source);
+    });
     const notification = { type: 'OPEN_SOURCE', source, anchor: sender.frameId ? null : message.anchor || null };
     if (nativeEntry) {
       const response = await entryMessage(sender.tab.id, notification);
       if (!response?.ok) fail('The message port closed before a response was received.', 'PAGE_CONNECTION');
     } else await topMessage(sender.tab.id, notification);
+    if (source.kind === 'text') sources.delete(source.id);
     return { sourceId: source.id };
   }
   async function activeTab(sender) {
@@ -45,7 +71,9 @@ export function createBrowserActions(api, { readStatus, requireTrusted, runOpera
     return { ...tab, url };
   }
   async function handle(message, sender) {
+    if (['TASK_OPEN', 'SOURCE_BIND', 'REQUEST_ACCESS', 'ACCESS_GET', 'ACCESS_RESULT', 'CAPTURE_MODE', 'PREPARE_CAPTURE', 'CAPTURE_REGION'].includes(message.type)) await recover();
     if (message.type === 'TASK_OPEN') return open(message, sender);
+    if (message.type === 'SOURCE_BIND') { await sourceFor(message.sourceId, sender, true); return {}; }
     if (['DISMISS_PANEL', 'CLOSE_PANEL'].includes(message.type)) {
       if (!sender.tab || !Number.isFinite(message.at) || message.at < 0) fail('无效关闭请求。', 'FORMAT');
       if (!capturing.has(sender.tab.id)) await topMessage(sender.tab.id, { type: message.type, at: message.at }).catch(() => {});
@@ -54,6 +82,7 @@ export function createBrowserActions(api, { readStatus, requireTrusted, runOpera
     if (message.type === 'CAPTURE_MODE') {
       if (!sender.tab || sender.frameId !== 0 || typeof message.active !== 'boolean') fail('无效截图状态。', 'FORMAT');
       if (message.active) capturing.add(sender.tab.id); else capturing.delete(sender.tab.id);
+      await session.update(state => { state.capturing = state.capturing.filter(item => item.tabId !== sender.tab.id); if (message.active) state.capturing.push({ tabId: sender.tab.id, documentId: sender.documentId }); });
       await api.tabs.sendMessage(sender.tab.id, { type: 'CAPTURE_VISIBILITY', active: message.active });
       return {};
     }
@@ -64,8 +93,11 @@ export function createBrowserActions(api, { readStatus, requireTrusted, runOpera
       return { suppressed };
     }
     if (message.type === 'READ_SOURCE') {
-      const source = sourceFor(message.sourceId, sender);
       return runOperation(message, sender, async signal => {
+        await recover();
+        if (signal.aborted) fail('图片读取已取消。', 'CANCELLED');
+        const source = await sourceFor(message.sourceId, sender);
+        if (signal.aborted) fail('图片读取已取消。', 'CANCELLED');
         let result;
         try {
           result = await api.tabs.sendMessage(source.tabId, { type: 'READ_IMAGE', token: source.token, url: source.url }, source.documentId ? { documentId: source.documentId } : { frameId: source.frameId });
@@ -97,19 +129,22 @@ export function createBrowserActions(api, { readStatus, requireTrusted, runOpera
     }
     if (message.type === 'REQUEST_ACCESS') {
       if (!sender.tab || sender.frameId !== 0 || !['capture', 'image'].includes(message.purpose)) fail('无效权限请求。', 'FORMAT');
-      const origins = message.purpose === 'capture' ? ['<all_urls>'] : [imageOrigin(sourceFor(message.sourceId, sender).url)];
+      const origins = message.purpose === 'capture' ? ['<all_urls>'] : [imageOrigin((await sourceFor(message.sourceId, sender)).url)];
       const token = uid();
       for (const [key, value] of pending) if (value.created < Date.now() - 300000 || value.tabId === sender.tab.id) pending.delete(key);
       pending.set(token, { tabId: sender.tab.id, documentId: sender.documentId, purpose: message.purpose, intent: message.intent, sourceId: message.sourceId, origins, created: Date.now() });
+      await session.update(state => { state.pending = state.pending.filter(item => item.tabId !== sender.tab.id); state.pending.push({ token, ...pending.get(token) }); });
       await api.windows.create({ url: api.runtime.getURL(`popup.html?access=${token}`), type: 'popup', width: 430, height: 430 });
       return {};
     }
     if (['ACCESS_GET', 'ACCESS_RESULT'].includes(message.type)) {
       requireTrusted(sender);
-      const access = pending.get(message.token);
+      const access = await session.read(state => state.pending.find(item => item.token === message.token));
       if (!access || Date.now() - access.created > 300000) fail('授权请求已失效，请返回网页重试。', 'PERMISSION');
       if (message.type === 'ACCESS_GET') return { purpose: access.purpose, origins: access.origins };
       pending.delete(message.token);
+      const claimed = await session.update(state => { const exists = state.pending.some(item => item.token === message.token); state.pending = state.pending.filter(item => item.token !== message.token); return exists; });
+      if (!claimed) fail('授权请求已失效，请返回网页重试。', 'PERMISSION');
       const granted = message.granted === true && await api.permissions.contains({ origins: access.origins });
       await api.tabs.sendMessage(access.tabId, { type: 'ACCESS_FINISHED', purpose: access.purpose, intent: access.intent, sourceId: access.sourceId, granted }, access.documentId ? { documentId: access.documentId } : { frameId: 0 }).catch(() => {});
       return {};
@@ -138,6 +173,7 @@ export function createBrowserActions(api, { readStatus, requireTrusted, runOpera
     for (const [id, source] of sources) if (source.tabId === tabId) sources.delete(id);
     for (const [id, request] of pending) if (request.tabId === tabId) pending.delete(id);
     temporary.delete(tabId);
+    return session.update(state => { for (const key of ['sources', 'pending', 'capturing']) state[key] = state[key].filter(item => item.tabId !== tabId); }).catch(() => {});
   }
   async function contextClicked(info, tab) {
     if (!tab?.id) return;

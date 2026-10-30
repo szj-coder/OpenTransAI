@@ -124,7 +124,7 @@ export async function streamResponse(response, provider, { signal, activity, pro
       if (delta.trim()) { activity?.(); phase('translating'); }
       raw += delta;
       if (raw.length > 700000) fail('AI 返回内容过长，请缩小选区。');
-      progress(raw);
+      progress(raw, delta);
     }
     return false;
   }, signal, activity);

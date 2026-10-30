@@ -4,6 +4,7 @@ import { createService } from '/extension/lib/service.js';
 const settingsKey = 'opentransai-test-settings', revisionKey = 'opentransai-test-revision', draftKey = 'opentransai-test-session';
 const readSettings = () => JSON.parse(sessionStorage.getItem(settingsKey) || 'null') || { ...DEFAULT_SETTINGS };
 const settingsApi = {
+  tabs: { query: async () => [] },
   runtime: { id: 'preview-only', getURL: path => `${location.origin}/preview/${path}` },
   permissions: { contains: async () => true },
   storage: {
@@ -79,6 +80,7 @@ Object.defineProperty(window, 'chrome', { value: {
   },
   permissions: { request: async () => scenario !== 'permission-denied', contains: async () => false, remove: async () => true },
   tabs: {
+    query: async () => [],
     getCurrent: async () => scenario === 'toolbar' ? undefined : { id: 1, windowId: 1 },
     create: async ({ url }) => { location.href = url; },
   },

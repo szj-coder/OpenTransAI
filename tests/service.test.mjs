@@ -13,7 +13,7 @@ function setup({ configured = true, allowed = true, enabled = true, fetchImpl, p
   const opened = [];
   const api = {
     runtime: { id: 'extension-id', getURL: p => 'chrome-extension://extension-id/' + p, openOptionsPage: async () => {} },
-    tabs: { create: async options => { opened.push(options.url); } },
+    tabs: { query: async () => [], create: async options => { opened.push(options.url); } },
     storage: { local: {
       setAccessLevel: async level => { access = level; },
       get: async () => ({ settings: stored }),

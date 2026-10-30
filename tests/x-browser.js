@@ -15,11 +15,17 @@ const api = { runtime: { id: 'x-fixture', getURL: p => '/extension/' + p,
   },
 } };
 Object.defineProperty(window, 'chrome', { value: api, configurable: true });
-await import('/extension/lib/errors-shared.js'); await import('/extension/lib/page-shared.js');
+await import('/extension/lib/errors-shared.js'); await import('/extension/lib/page-shared.js'); await import('/extension/lib/inline-progress.js'); await import('/extension/lib/inline-scan.js');
+const { registerInlineProgressTests, createInlineProgressDemo } = await import('/tests/inline-progress-browser.js');
+const demo = createInlineProgressDemo();
 // Missing feature must fail the visible entry assertion before implementation.
 const resource = await fetch('/extension/lib/x-translation.js');
 if (resource.ok) await import('/extension/lib/x-translation.js');
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
+const waitForOriginal = async node => {
+  const deadline = Date.now() + 6000;
+  while (!ports.length && button(node)?.textContent !== '重试翻译' && Date.now() < deadline) await delay(50);
+};
 const check = (ok, message) => { if (!ok) throw Error(message); };
 const notify = data => { status = { ...status, ...data }; listeners.forEach(fn => fn({ type: 'STATUS_CHANGED', data: { ...status } })); };
 function post({ id = '100', native = true, translated = false, text = 'Hello, world!\nStay curious.', quote = false } = {}) {
@@ -47,7 +53,7 @@ function attributedQuote() {
   source.replaceWith(content); content.append(row, source); return quote;
 }
 async function reset(nodes = [post()]) {
-  instance?.dispose(); status = { enabled: true, configured: true, defaultLanguage: 'zh-CN', configRevision: 'one' };
+  instance?.dispose(); demo.reset(); status = { enabled: true, configured: true, defaultLanguage: 'zh-CN', configRevision: 'one' };
   posts.replaceChildren(...nodes); ports.length = 0; messages.length = 0;
   instance = OpenTransAIPage.createXTranslation?.(); await delay(100); return nodes;
 }
@@ -60,15 +66,15 @@ test('所有文字帖子都有入口，原生翻译和设置齿轮后同排追�
   check(native.nextElementSibling === gear && gear.nextElementSibling === entry(a), '入口没有放在原生翻译和设置齿轮之后');
   check(entry(b).nextElementSibling === body(b), '无原生控件入口未在正文上方');
 });
-test('点击等待保留原文，验证完成后切换，再点恢复完整原节点和缓存', async () => {
+test('点击等待保留原文，首段切换，完成后恢复完整原节点和缓存', async () => {
   const [a] = await reset(); const original = body(a); original.innerHTML = 'Hello <a href="https://example.com/">world</a>!<br><img alt="😀">'; await delay(80);
   let navigated = 0; a.addEventListener('click', () => navigated++);
-  button(a).click(); button(a).click(); await delay(60);
+  button(a).click(); await delay(60);
   check(ports.length === 1 && !original.hidden, '重复请求或等待隐藏了原文');
   check(ports[0].request.text === 'Hello world!\n😀', '原文链接/换行/表情提取错误');
   check(ports[0].request.scope === 'x-post' && ports[0].request.taskId, '缺少任务作用域');
   ports[0].receive({ type: 'PROGRESS', requestId: ports[0].request.requestId, data: { translation: '不完整' } }); await delay(20);
-  check(!original.hidden, '校验完成前替换正文');
+  check(original.hidden && result(a)?.textContent === '不完整', '首段未渐进显示');
   ports[0].done('<script>literal</script>\n你好'); await delay(50);
   check(original.hidden && result(a)?.textContent.includes('<script>literal</script>') && !result(a).querySelector('script'), '译文切换或纯文本渲染失败');
   button(a).click(); await delay(20); check(body(a) === original && !original.hidden && original.querySelector('a'), '原始节点或链接丢失');
@@ -79,13 +85,15 @@ test('外层与引用帖独立，发送内容不含作者、时间或引用正�
   check(a.querySelectorAll('[data-opentransai-x-entry]').length === 2, '引用帖入口错误');
   button(a).click(); button(q).click(); await delay(40);
   check(ports.length === 2 && ports[0].request.text === 'Outer text' && ports[1].request.text === 'Quoted text', '正文跨帖串联');
+  ports[1].receive({ type: 'PROGRESS', requestId: ports[1].request.requestId, data: { translation: '引用片段' } });
+  check(body(q).hidden && !body(a).hidden && result(q)?.textContent === '引用片段', '引用帖渐进结果影响外层');
   ports[1].done('引用译文'); ports[0].done('外层译文'); await delay(40);
   check(body(a).hidden && body(q).hidden && result(q).textContent === '引用译文', '并行译文串帖');
 });
 test('X 自动翻译先切回原文，原生按钮随后仍能操作', async () => {
   const [a] = await reset([post({ translated: true, text: 'Actual original' })]);
-  button(a).click(); await delay(260);
-  check(ports.length === 1 && ports[0].request.text === 'Actual original', '把 X 译文当成了原文');
+  button(a).click(); await waitForOriginal(a);
+  check(ports.length === 1 && ports[0].request.text === 'Actual original', `未取得 X 原文：${entry(a)?.shadowRoot.textContent}`);
   ports[0].done(); await delay(40); a.querySelector('[data-testid=translateTweet]').click(); await delay(100);
   check(!body(a).hidden && body(a).textContent === 'X 已翻译的文字', '原生翻译没有恢复控制');
 });
@@ -127,7 +135,7 @@ test('原生切回原文时重建正文节点不会重复注入或遗留任务',
   native.addEventListener('click', () => {
     native.textContent = '显示翻译'; const replacement = document.createElement('div'); replacement.dataset.testid = 'tweetText'; replacement.lang = 'ja'; replacement.textContent = '本当の原文'; body(a).replaceWith(replacement);
   });
-  await reset([a]); button(a).click(); await delay(280);
+  await reset([a]); button(a).click(); await waitForOriginal(a);
   check(ports.length === 1 && ports[0].request.text === '本当の原文', '重建正文后未取得原文');
   check(a.querySelectorAll('[data-opentransai-x-entry]').length === 1, '切回原文时出现重复入口');
   ports[0].done(); await delay(40); instance.dispose();
@@ -135,6 +143,8 @@ test('原生切回原文时重建正文节点不会重复注入或遗留任务',
 });
 test('原生按钮打断等待后迟到结果不覆盖 X 的译文', async () => {
   const [a] = await reset(); button(a).click(); await delay(40); const port = ports[0];
+  port.receive({ type: 'PROGRESS', requestId: port.request.requestId, data: { translation: '已生成片段' } });
+  port.receive({ type: 'PROGRESS', requestId: port.request.requestId, data: { translation: '排队片段' } });
   a.querySelector('[data-testid=translateTweet]').click(); await delay(90); port.done('过期结果'); await delay(30);
   check(port.closed && !body(a).hidden && body(a).textContent === 'X 已翻译的文字' && !result(a), '原生操作后仍显示插件过期结果');
 });
@@ -168,7 +178,7 @@ test('后退恢复浏览器缓存页面时重新挂载入口且不恢复旧请�
 test('繁体显示原文先恢复源文，未知原生状态不会误翻译', async () => {
   const a = post({ native: false }); const native = document.createElement('button'); native.dataset.testid = 'translateTweet'; native.textContent = '顯示原文'; body(a).before(native); body(a).textContent = 'X 翻译结果';
   native.addEventListener('click', () => { native.textContent = '顯示翻譯'; body(a).textContent = 'Genuine original'; });
-  await reset([a]); button(a).click(); await delay(260);
+  await reset([a]); button(a).click(); await waitForOriginal(a);
   check(ports.length === 1 && ports[0].request.text === 'Genuine original', '繁体原生状态把译文当原文');
   const b = post(); b.querySelector('[data-testid=translateTweet]').textContent = 'Unknown native state'; await reset([b]); button(b).click(); await delay(70);
   check(ports.length === 0 && !body(b).hidden && entry(b).shadowRoot.textContent.includes('原文'), '未知原生状态仍发送了正文');
@@ -280,6 +290,7 @@ test('译文不会把外部同名链接或引用帖提及当作当前帖的用�
   await reset([a]); button(a).click(); await delay(50); ports[0].done('@OpenAI @sama'); await delay(50);
   check(result(a).querySelectorAll('a').length === 0, '创建了非源文用户链接或混入了引用帖链接');
 });
+registerInlineProgressTests({ test, reset, makePost: post, sourceOf: body, entryOf: source => entry(source.closest('[data-testid="tweet"]')), buttonOf: source => button(source.closest('[data-testid="tweet"]')), resultOf: source => result(source.closest('[data-testid="tweet"]')), ports, messages, notify, delay, check, posts });
 test('卸载恢复正文并清理全部 UI，扩展失效后不再发请求', async () => {
   const [a] = await reset(); button(a).click(); await delay(40); ports[0].done(); await delay(40); instance.dispose();
   check(!body(a).hidden && !entry(a) && !result(a) && !document.querySelector('[data-opentransai-x-style]'), '卸载残留界面或链接样式');
@@ -287,17 +298,21 @@ test('卸载恢复正文并清理全部 UI，扩展失效后不再发请求', as
   check(!entry(posts.firstElementChild) && ports.length === 0, '失效后仍挂载入口或发送请求'); api.runtime.id = 'x-fixture';
 });
 document.querySelector('#run').addEventListener('click', async () => {
+  if (!OpenTransAIPage.alive()) { location.reload(); return; }
   output.textContent = ''; output.dataset.complete = 'false'; let passed = 0;
   for (const item of tests) { try { await item.fn(); passed++; output.textContent += `PASS ${item.name}\n`; } catch (e) { output.textContent += `FAIL ${item.name}: ${e.message}\n`; } }
   output.textContent += `${passed}/${tests.length} passed; uncaught errors: ${errors.length}`; output.dataset.complete = 'true';
 });
 document.querySelector('#preview').addEventListener('click', async () => {
+  if (!OpenTransAIPage.alive()) { location.reload(); return; }
   const a = post({ text: 'A thoughtful update from @OpenAI. Thanks @sama!' });
   body(a).innerHTML = 'A thoughtful update from <a href="https://x.com/OpenAI">@OpenAI</a>. Thanks <a href="https://x.com/sama">@sama</a>!';
   a.querySelector('.controls').style.cssText = 'font:13px/16px system-ui;';
   await reset([a, post({ id: '101', native: false, text: 'Good design makes everyday things feel simple.' })]);
-  button(a)?.click(); await delay(60); ports.at(-1)?.done('来自 @OpenAI 的用心更新。谢谢 @sama！');
-  output.textContent = '交互示例 · 模拟译文';
+  button(a).click(); await delay(60); demo.start(ports.at(-1), '来自 @OpenAI 的用心更新。', '来自 @OpenAI 的用心更新。谢谢 @sama！');
+  output.textContent = '渐进交互示例 · 模拟译文';
 });
 document.querySelector('#theme').addEventListener('click', () => document.documentElement.classList.toggle('dark'));
 await reset();
+
+document.querySelector('#run').dataset.ready = 'true';

@@ -2,14 +2,21 @@ import { DEFAULT_SETTINGS, validateSettings, validateText, validateImage, parseR
 import { createBrowserActions } from './browser-actions.js';
 import { createDiagnostics } from './diagnostics.js';
 import { createEntryErrors } from './entry-errors.js';
+import { createProgressSender } from './progress-sender.js';
 
 export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
   const ready = api.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
   const diagnostics = createDiagnostics(api.storage.local, { ready });
   const entryErrors = createEntryErrors(api, diagnostics);
-  const active = new Map(), xTabs = new Set();
-  const isXSender = sender => {
-    try { const url = new URL(sender.url); return Number.isSafeInteger(sender.tab?.id) && url.protocol === 'https:' && ['x.com', 'www.x.com', 'mobile.x.com', 'twitter.com', 'www.twitter.com', 'mobile.twitter.com'].includes(url.hostname); } catch { return false; }
+  const active = new Map();
+  const inlineScope = sender => {
+    try {
+      const url = new URL(sender.url);
+      if (!Number.isSafeInteger(sender.tab?.id) || url.protocol !== 'https:') return null;
+      if (['x.com', 'www.x.com', 'mobile.x.com', 'twitter.com', 'www.twitter.com', 'mobile.twitter.com'].includes(url.hostname)) return 'x-post';
+      if (['reddit.com', 'www.reddit.com', 'new.reddit.com', 'old.reddit.com', 'sh.reddit.com'].includes(url.hostname)) return 'reddit-post';
+    } catch { /* Only known HTTPS page senders may start inline tasks. */ }
+    return null;
   };
   let configRevision = 'legacy';
   const read = async () => {
@@ -38,7 +45,8 @@ export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
       const revision = revise ? crypto.randomUUID() : configRevision;
       await api.storage.local.set({ settings, configurationRevision: revision });
       configRevision = revision;
-      await Promise.all([...xTabs].map(tabId => api.tabs.sendMessage(tabId, { type: 'STATUS_CHANGED', data: publicStatus(settings) }, { frameId: 0 }).catch(() => { xTabs.delete(tabId); })));
+      const tabs = await api.tabs.query({}).catch(() => []);
+      await Promise.all(tabs.map(tab => api.tabs.sendMessage(tab.id, { type: 'STATUS_CHANGED', data: publicStatus(settings) }, { frameId: 0 }).catch(() => {})));
       // Revision checking also prevents stale restoration if cleanup fails.
       if (revise && api.storage.session) await api.storage.session.remove('settingsDraft').catch(() => {});
       return settings;
@@ -60,9 +68,9 @@ export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
   const channelFor = (sender, message = {}) => {
     const channel = `${sender.tab?.id ?? sender.url}`;
     if (message.scope === undefined) return channel;
-    if (message.scope !== 'x-post' || !isXSender(sender) || !['TRANSLATE', 'CANCEL'].includes(message.type) ||
+    if (!inlineScope(sender) || message.scope !== inlineScope(sender) || !['TRANSLATE', 'CANCEL'].includes(message.type) ||
         typeof message.taskId !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(message.taskId)) throw Object.assign(new Error('无效的帖子翻译任务。'), { code: 'FORMAT' });
-    return `${channel}:x:${sender.frameId || 0}:${message.taskId}`;
+    return `${channel}:${message.scope}:${sender.frameId || 0}:${message.taskId}`;
   };
   async function runOperation(message, sender, operation, externalSignal) {
     if (typeof message.requestId !== 'string' || !message.requestId || message.requestId.length > 100) throw new Error('无效请求编号。');
@@ -85,7 +93,7 @@ export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
   }
   const browser = createBrowserActions(api, { requireTrusted, readStatus: async () => publicStatus(await read()), runOperation, fetchImpl });
 
-  async function handleRequest(message, sender, { signal, onProgress, onPhase, onRecognized, onActivity } = {}, context = {}) {
+  async function handleRequest(message, sender, { signal, onProgress, onPhase, onRecognized, onActivity, onCancelled } = {}, context = {}) {
     if (sender?.id !== api.runtime.id) throw new Error('没有访问扩展的权限。');
     await ready;
     if (signal?.aborted) throw new Error('翻译已取消。');
@@ -108,7 +116,7 @@ export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
       const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', payload))].map(n => n.toString(16).padStart(2, '0')).join('');
       return { digest };
     }
-    if (message.type === 'STATUS') { if (isXSender(sender)) xTabs.add(sender.tab.id); return publicStatus(await read()); }
+    if (message.type === 'STATUS') return publicStatus(await read());
     if (message.type === 'SETTINGS_GET') { requireTrusted(sender); return read(); }
     if (message.type === 'SETTINGS_EDIT') {
       requireTrusted(sender);
@@ -176,6 +184,7 @@ export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
     }
     if (message.type === 'TRANSLATE') validateText(message.text);
     return runOperation(message, sender, async operationSignal => {
+      operationSignal.addEventListener('abort', () => onCancelled?.(), { once: true });
       // Register before async storage/permission checks so CANCEL and newer requests
       // cover the entire lifecycle, including requests that have not reached fetch.
       const settings = await read();
@@ -235,21 +244,24 @@ export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
     const controller = new AbortController();
     let started = false, closed = false;
     const post = message => { if (!closed) { try { port.postMessage(message); } catch { controller.abort(); } } };
-    port.onDisconnect.addListener(() => { closed = true; controller.abort(); });
+    let progress;
+    port.onDisconnect.addListener(() => { closed = true; progress?.stop(); controller.abort(); });
     port.onMessage.addListener(message => {
       if (closed || message?.type === 'PING') return;
       if (started || !['TRANSLATE', 'TRANSLATE_IMAGE'].includes(message?.type)) return;
       started = true;
+      progress = createProgressSender({ progress: data => post({ type: 'PROGRESS', requestId: message.requestId, data }), activity: () => post({ type: 'ACTIVITY', requestId: message.requestId }) });
       void handle(message, port.sender, {
         signal: controller.signal,
-        onProgress: data => post({ type: 'PROGRESS', requestId: message.requestId, data }),
+        onCancelled: () => progress.stop(),
+        onProgress: data => progress.push(data),
         onPhase: phase => post({ type: 'PHASE', requestId: message.requestId, phase }),
         onRecognized: data => post({ type: 'RECOGNIZED', requestId: message.requestId, data }),
-        onActivity: () => post({ type: 'ACTIVITY', requestId: message.requestId }),
+        onActivity: () => progress.activity(),
       }).then(
-        data => post({ type: 'DONE', requestId: message.requestId, data }),
-        error => post({ type: 'ERROR', requestId: message.requestId, error: error.message || '翻译失败，请重试。', code: error.code || 'SERVICE' }),
-      ).finally(() => { closed = true; port.disconnect(); });
+        data => { progress.flush(); post({ type: 'DONE', requestId: message.requestId, data }); },
+        error => { if (error.code !== 'CANCELLED' && !controller.signal.aborted) progress.flush(); post({ type: 'ERROR', requestId: message.requestId, error: error.message || '翻译失败，请重试。', code: error.code || 'SERVICE' }); },
+      ).finally(() => { progress.stop(); closed = true; port.disconnect(); });
     });
   }
   async function contextClicked(info, tab) {
@@ -258,5 +270,5 @@ export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
     try { await browser.contextClicked(info, tab); await entryErrors.success(tab.id, attempt); }
     catch (error) { await entryErrors.report(error, info, tab, attempt); }
   }
-  return { handle, connect, captureChanged: browser.captureChanged, contextClicked, forgetTab(tabId) { for (const entry of active.values()) if (entry.tabId === tabId) entry.controller.abort(); xTabs.delete(tabId); browser.forgetTab(tabId); entryErrors.forget(tabId); } };
+  return { handle, connect, captureChanged: browser.captureChanged, contextClicked, forgetTab(tabId) { for (const entry of active.values()) if (entry.tabId === tabId) entry.controller.abort(); entryErrors.forget(tabId); return browser.forgetTab(tabId); } };
 }
