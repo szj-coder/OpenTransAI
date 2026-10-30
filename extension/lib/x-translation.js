@@ -209,6 +209,9 @@
         if (record.host.nextElementSibling !== record.body) record.body.before(record.host);
         record.host.style.marginInlineStart = '0';
       }
+      // The host is the row's flex item; match X's negative margin here so the
+      // button and its text stay level with the native 22px translation control.
+      record.host.style.marginTop = native ? '-3px' : '0';
       // X sets the actionable label color on nested spans, not on the gray button.
       const reference = native || attribution || nativeReference;
       copyTypography(record.host, reference ? textReference(reference) : record.body);
@@ -305,7 +308,7 @@
       const taskId = A.uid(), host = document.createElement('span'); host.id = `opentransai-x-entry-${taskId}`; host.dataset.opentransaiXEntry = '';
       host.style.cssText = 'display:inline-flex;vertical-align:baseline;max-width:100%;';
       const shadow = host.attachShadow({ mode: 'open' }), style = document.createElement('style');
-      style.textContent = '*{box-sizing:border-box}span{display:inline-flex;align-items:baseline;gap:4px 8px;flex-wrap:wrap;max-width:100%;font:inherit;color:inherit;letter-spacing:inherit;text-transform:inherit}button{font:inherit;line-height:inherit;color:inherit;letter-spacing:inherit;text-transform:inherit;background:transparent;border:0;padding:0;margin:0;cursor:pointer;text-align:start}button:hover{text-decoration:underline}button:focus-visible{outline:2px solid currentColor;outline-offset:2px;border-radius:2px}button:disabled{cursor:wait;opacity:.65;text-decoration:none}[hidden]{display:none!important}.notice{color:inherit;opacity:.8;font-size:12px}';
+      style.textContent = '*{box-sizing:border-box}span{display:inline-flex;align-items:center;gap:4px 8px;flex-wrap:wrap;max-width:100%;font:inherit;color:inherit;letter-spacing:inherit;text-transform:inherit}button{display:inline-flex;align-items:center;justify-content:center;min-height:22px;font:inherit;line-height:inherit;color:inherit;letter-spacing:inherit;text-transform:inherit;background:transparent;border:1px solid transparent;border-radius:9999px;padding:0 4px;margin:0;cursor:pointer;text-align:start;text-decoration:none;transition:background-color .2s,box-shadow .2s}button:hover{background-color:rgba(29,155,240,.1);text-decoration:none}button:focus-visible{outline:2px solid currentColor;outline-offset:2px}button:disabled{cursor:wait;opacity:.65;text-decoration:none}[hidden]{display:none!important}.notice{color:inherit;opacity:.8;font-size:12px}';
       const line = document.createElement('span'), button = document.createElement('button'), notice = document.createElement('span'), settings = document.createElement('button'), retry = document.createElement('button');
       button.type = settings.type = retry.type = 'button'; notice.className = 'notice'; notice.setAttribute('role', 'status'); notice.setAttribute('aria-atomic', 'true'); settings.textContent = '打开设置'; settings.hidden = true; retry.textContent = '重试翻译'; retry.hidden = true;
       line.append(button, notice, retry, settings); shadow.append(style, line);

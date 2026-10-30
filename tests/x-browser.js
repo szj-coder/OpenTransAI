@@ -28,14 +28,20 @@ const waitForOriginal = async node => {
 };
 const check = (ok, message) => { if (!ok) throw Error(message); };
 const notify = data => { status = { ...status, ...data }; listeners.forEach(fn => fn({ type: 'STATUS_CHANGED', data: { ...status } })); };
-function post({ id = '100', native = true, translated = false, text = 'Hello, world!\nStay curious.', quote = false } = {}) {
+function post({ id = '100', native = true, nativeBox = false, translated = false, text = 'Hello, world!\nStay curious.', quote = false } = {}) {
   const node = document.createElement(quote ? 'div' : 'article'); node.dataset.testid = quote ? 'quoteTweet' : 'tweet';
+  if (nativeBox) node.classList.add('native-geometry');
   node.innerHTML = `<div class="author"><a href="https://x.com/example/status/${id}">Example · <time>18 小时</time></a></div>${native ? '<div class="controls"><button data-testid="translateTweet"></button><button aria-label="翻译设置">⚙</button></div>' : ''}<div data-testid="tweetText" lang="en"></div>`;
   const body = node.querySelector('[data-testid=tweetText]'), control = node.querySelector('[data-testid=translateTweet]'); body.textContent = translated ? 'X 已翻译的文字' : text;
   let isTranslated = translated;
   if (control) {
-    control.textContent = isTranslated ? '显示原文' : '显示翻译';
-    control.addEventListener('click', () => { isTranslated = !isTranslated; control.textContent = isTranslated ? '显示原文' : '显示翻译'; body.textContent = isTranslated ? 'X 已翻译的文字' : text; body.lang = isTranslated ? 'zh' : 'en'; });
+    const renderControl = () => {
+      const text = isTranslated ? '显示原文' : '显示翻译';
+      if (nativeBox) control.innerHTML = `<span class="native-label"><span>${text}</span></span>`;
+      else control.textContent = text;
+    };
+    renderControl();
+    control.addEventListener('click', () => { isTranslated = !isTranslated; renderControl(); body.textContent = isTranslated ? 'X 已翻译的文字' : text; body.lang = isTranslated ? 'zh' : 'en'; });
   }
   return node;
 }
@@ -198,7 +204,7 @@ test('引用帖只有翻译来源提示时入口同行，切换译文和缓存�
   const aligned = () => {
     check(entry(quote).parentElement === row && row.lastElementChild === entry(quote), '引用帖入口没有放进原生翻译提示行');
     const label = row.querySelector('span').getBoundingClientRect(), own = button(quote).getBoundingClientRect();
-    check(own.left >= label.right && Math.abs(own.top - label.top) < 1 && Math.abs(own.height - label.height) < 1, '引用帖入口换行或字号高度不一致');
+    check(own.left >= label.right && Math.abs((own.top + own.bottom) - (label.top + label.bottom)) < 1 && own.height === 22, '引用帖入口换行或未与来源文字垂直居中');
     check(getComputedStyle(button(quote)).color === 'rgb(29, 155, 240)', '入口沿用了提示文字的灰色');
     check(outer.querySelector('[aria-label="翻译设置"]').nextElementSibling === entry(outer), '引用帖入口改变了外层按钮顺序');
   };
@@ -226,12 +232,12 @@ test('原生按钮与正文同一容器时仍在原生按钮之后，动态加�
   check(a.querySelectorAll('[data-opentransai-x-entry]').length === 1, '移动入口产生重复按钮');
 });
 test('译文完成后的控件重排会归位，恢复原文及缓存切换保持原生翻译和齿轮在前', async () => {
-  const [a] = await reset(), native = a.querySelector('[data-testid=translateTweet]'), gear = a.querySelector('[aria-label="翻译设置"]');
+  const [a] = await reset([post({ nativeBox: true })]), native = a.querySelector('[data-testid=translateTweet]'), gear = a.querySelector('[aria-label="翻译设置"]');
   const ordered = () => {
     const anchor = gear.isConnected ? gear : native;
     check(anchor.nextElementSibling === entry(a) && (!gear.isConnected || native.nextElementSibling === gear), '入口没有跟在完整的原生控件之后');
-    const first = anchor.getBoundingClientRect(), second = button(a).getBoundingClientRect();
-    check(second.left >= first.right && Math.abs(second.top - first.top) < 1, '按钮可见顺序或同行位置错误');
+    const first = anchor.getBoundingClientRect(), reference = native.getBoundingClientRect(), second = button(a).getBoundingClientRect();
+    check(second.left >= first.right && Math.abs(second.top - reference.top) < 1 && second.height === reference.height, '按钮可见顺序或同行位置错误');
   };
   button(a).click(); await delay(60); ordered();
   ports[0].done(); await delay(60);
@@ -259,7 +265,7 @@ test('原生控件暂时重绘标签及重建后补充 aria-label，译文入口
 test('按钮同步原生文字的完整字体和行高，保持同排对齐', async () => {
   const a = post(), control = a.querySelector('[data-testid=translateTweet]');
   control.removeAttribute('data-testid'); control.setAttribute('aria-label', '翻译这个帖子');
-  control.style.cssText = 'color:rgb(83,100,113);font:12px/normal serif;display:inline-flex;align-items:center';
+  control.style.cssText = 'color:rgb(83,100,113);font:12px/normal serif;display:inline-flex;align-items:center;min-height:22px;border:1px solid transparent;padding:0 4px;margin-top:-3px';
   control.innerHTML = '<span style="font:500 15px/20px system-ui;letter-spacing:.25px;color:rgb(29,155,240)">显示翻译</span>';
   const b = post({ id: '800', native: false }); await reset([a,b]);
   const expected = getComputedStyle(control.firstElementChild), actual = getComputedStyle(button(a));
@@ -267,6 +273,17 @@ test('按钮同步原生文字的完整字体和行高，保持同排对齐', as
   const rect = control.getBoundingClientRect(), own = button(a).getBoundingClientRect();
   check(own.left >= rect.right && Math.abs(own.top - rect.top) < 1 && Math.abs(own.height - rect.height) < 1, '按钮不在同一排或高度不一致');
   check(getComputedStyle(button(b)).fontSize === '15px' && getComputedStyle(button(b)).lineHeight === '20px', '没有原生控件的帖子未沿用页面原生字号');
+});
+test('13px 文字保持不变，22px 原生按钮与入口的文字垂直对齐', async () => {
+  const [a, fallback] = await reset([post({ nativeBox: true }), post({ id: '802', native: false })]);
+  const native = a.querySelector('[data-testid=translateTweet]'), own = button(a);
+  const rect = native.getBoundingClientRect(), actual = own.getBoundingClientRect();
+  const textRect = node => { const range = document.createRange(); range.selectNodeContents(node); return range.getBoundingClientRect(); };
+  const expectedText = textRect(native.querySelector('.native-label > span')), actualText = textRect(own);
+  check(getComputedStyle(own).fontSize === '13px' && getComputedStyle(own).lineHeight === '16px', '字号或文字行高被改变');
+  check(rect.height === 22 && actual.height === 22 && Math.abs(actual.top - rect.top) < .5, '按钮高度或顶部不一致');
+  check(Math.abs(expectedText.top - actualText.top) < .5 && Math.abs(expectedText.height - actualText.height) < .5, '文字垂直位置不一致');
+  check(button(fallback).getBoundingClientRect().height === 22 && button(fallback).getBoundingClientRect().bottom <= body(fallback).getBoundingClientRect().top, '无原生按钮的入口与正文重叠');
 });
 test('译文保留已有关联用户的蓝色链接，标点、重复提及与纯文本安全不受影响', async () => {
   const a = post({ native: false });
@@ -313,6 +330,10 @@ document.querySelector('#preview').addEventListener('click', async () => {
   output.textContent = '渐进交互示例 · 模拟译文';
 });
 document.querySelector('#theme').addEventListener('click', () => document.documentElement.classList.toggle('dark'));
+document.querySelector('#native-style').addEventListener('click', async () => {
+  await reset([post({ nativeBox: true }), post({ id: '803', native: false })]);
+  output.textContent = '原生样式对照 · 13px 字号，22px 按钮；仅本地模拟，不请求模型';
+});
 await reset();
 
 document.querySelector('#run').dataset.ready = 'true';
