@@ -30,7 +30,7 @@ OpenTransAI 是一款 Chrome 翻译扩展。选中文字、右键图片或框选
 需要 **Chrome 123+**。下载并解压[仓库源码](https://github.com/szj-coder/OpenTransAI)，或克隆到本地。加载扩展无需安装 Node.js。
 
 1. 打开 `chrome://extensions`，开启 **开发者模式**，点击 **加载已解压的扩展程序**。使用源码时选择 **`extension/`** 目录。使用 `OpenTransAI.zip` 时，先将它解压到一个空目录，再选择直接包含 **`manifest.json`** 的目录。
-2. 点击工具栏中的 OpenTransAI 图标，阅读[隐私政策](extension/privacy/index.html)。选择 **同意并继续** 后，如未配置，**AI 服务** 会自动展开。按[服务配置表](#配置-ai-服务)选择协议，填写 API 地址、模型 ID 和 API Key。
+2. 点击工具栏中的 OpenTransAI 图标，阅读[隐私政策](PRIVACY.md)。选择 **同意并继续** 后，如未配置，**AI 服务** 会自动展开。按[服务配置表](#配置-ai-服务)选择协议，填写 API 地址、模型 ID 和 API Key。
 3. 点击 **保存**，按提示允许访问服务地址。也可以先点 **测试连接** 并授权，测试成功后仍需保存。
 4. 刷新已打开的普通网页，选中一句英文，点击选区旁的翻译图标。使用默认设置时，浮窗会逐步显示简体中文译文。
 
@@ -90,7 +90,7 @@ OpenTransAI 是一款 Chrome 翻译扩展。选中文字、右键图片或框选
 
 ## 隐私
 
-在工具栏设置顶部打开 **隐私政策** 可离线阅读[中英文全文](extension/privacy/index.html)。OpenTransAI 对用户数据（包括从 Google API 获取的信息）的使用遵守[《Chrome 网上应用店用户数据政策》及其有限使用要求](https://developer.chrome.com/docs/webstore/program-policies/limited-use)。
+在工具栏设置顶部打开 **隐私政策** 可离线阅读[中英文全文](PRIVACY.md)。OpenTransAI 对用户数据（包括从 Google API 获取的信息）的使用遵守[《Chrome 网上应用店用户数据政策》及其有限使用要求](https://developer.chrome.com/docs/webstore/program-policies/limited-use)。
 
 - 同意并启用后，扩展在本机读取网页和输入框选区，在 X 和 Reddit 识别帖子、评论及链接。点击翻译、切换语言或重试时，所选内容可能发给你配置的 AI 服务。原位译文会写入网页，网站脚本可能读取。
 - 翻译图片时可能向源站重新请求原图。截图先在本机获取当前标签页可见区域，再裁剪并仅发送确认的选区。图片识别出的文字可能再次发给同一服务翻译。测试连接会发送固定示例。翻译和测试通过请求头向所填地址发送 Key，保存不会调用模型。
