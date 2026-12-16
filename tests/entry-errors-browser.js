@@ -1,7 +1,7 @@
 import { createService } from '/extension/lib/service.js';
 import { showEntryDialog } from '/extension/lib/entry-dialog.js';
 import { memoryStorage } from '/tests/memory-storage.js';
-const roots = [], listeners = [], values = { settings: { enabled: true } };
+const roots = [], listeners = [], values = { privacyConsentVersion: 1, settings: { enabled: true } };
 const attach = Element.prototype.attachShadow;
 Element.prototype.attachShadow = function(options) { const root = attach.call(this, options); roots.push(root); return root; };
 const tab = { id: 7, windowId: 1, active: true, url: location.href };

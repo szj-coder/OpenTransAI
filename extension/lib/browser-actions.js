@@ -205,6 +205,11 @@ export function createBrowserActions(api, { readStatus, requireTrusted, runOpera
     }
     return undefined;
   }
+  function reset() {
+    captureChanged();
+    sources.clear(); pending.clear(); temporary.clear(); capturing.clear();
+    return session.update(state => { state.sources = []; state.pending = []; state.capturing = []; });
+  }
   function forgetTab(tabId) {
     captureChanged(); capturing.delete(tabId);
     for (const [id, source] of sources) if (source.tabId === tabId) sources.delete(id);
@@ -240,5 +245,5 @@ export function createBrowserActions(api, { readStatus, requireTrusted, runOpera
     try { await open({ sourceKind: 'image', token: `native-${uid()}`, url: info.srcUrl }, { id: api.runtime.id, tab, frameId: info.frameId || 0 }, true); }
     catch (error) { throw Object.assign(error, { entryStep: 'open_panel', entryPreviousReason: previousReason }); }
   }
-  return { handle, forgetTab, contextClicked, captureChanged };
+  return { handle, forgetTab, contextClicked, captureChanged, reset };
 }

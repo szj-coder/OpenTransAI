@@ -13,11 +13,25 @@
     <header class="heading">
       <img class="mark" src="icons/ai-translate-light.svg" width="32" height="32" alt="">
       <h1>OpenTransAI</h1>
-      <a class="diagnostics-link" href="diagnostics.html" target="_blank" rel="noopener" title="诊断日志" aria-label="诊断日志">
+      <a class="privacy-link" href="privacy/index.html" target="_blank" rel="noopener noreferrer">隐私政策</a>
+      <a class="diagnostics-link" href="diagnostics.html" target="_blank" rel="noopener" title="诊断日志" aria-label="诊断日志" hidden>
         <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Zm0 0v6h6M8 10h2m-2 4h8m-8 3h6"/></svg>
       </a>
-      <input id="enabled" type="checkbox" class="toggle" role="switch" aria-label="启用翻译" title="启用翻译" disabled>
+      <input id="enabled" type="checkbox" class="toggle" role="switch" aria-label="启用翻译" title="启用翻译" hidden disabled>
     </header>
+    <section id="consent" aria-labelledby="consent-title" hidden>
+      <h2 id="consent-title">启用前，了解数据如何使用</h2>
+      <p><strong>在网页上</strong>　扩展在本机读取网页和输入框选区，识别 X、Reddit 帖文及链接，用于显示翻译入口。原位译文会写入网页。</p>
+      <p><strong>发起翻译时</strong>　所选文字、帖子、图片或截图选区及识别文字会发给你配置的 AI 服务。截图先在本机获取当前可见区域再裁剪。图片可能需要向原站重新请求。</p>
+      <p><strong>服务和存储</strong>　翻译和测试连接会把 Key 发给所填地址。测试只发送固定示例。Key 和草稿仅在本次浏览器会话中保存。其他设置和排错日志保存在本机，日志可清空。</p>
+      <p id="legacy" hidden>旧版 Key 仍保存在本机。同意后会将它移入本次会话，并从持久设置中移除。请先确认你有备份。</p>
+      <button id="clear-legacy" class="text-action" type="button" hidden>清除旧配置</button>
+      <div class="actions">
+        <button id="decline" class="secondary" type="button">暂不启用</button>
+        <button id="agree" class="save" type="button">同意并继续</button>
+      </div>
+    </section>
+    <section id="controls" hidden>
     <button id="capture" type="button" hidden disabled>
       <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3M8 8.5v-1h8v1m-4-1v9m-2.25 0h4.5"/></svg>
       截图翻译
@@ -33,6 +47,7 @@
     </button>
     <form id="settings-form" hidden>
       <fieldset id="fields" disabled>
+        <p class="field-hint">翻译和测试会将 Key 发给所填地址。测试仅发送固定示例，保存不会调用模型。请核对接收方。</p>
         <div class="field">
           <label for="provider">协议</label>
           <div class="select-wrap"><select id="provider" name="provider">
@@ -50,19 +65,32 @@
         <div class="field">
           <label for="api-key">API Key</label>
           <div class="secret">
-            <input id="api-key" name="apiKey" type="password" placeholder="输入 API Key" required autocomplete="off" spellcheck="false" maxlength="2000">
+            <input id="api-key" name="apiKey" type="password" placeholder="输入 API Key" aria-describedby="key-hint" required autocomplete="off" spellcheck="false" maxlength="2000">
             <button id="reveal" class="reveal" type="button" title="显示 API Key" aria-label="显示 API Key" aria-controls="api-key" aria-pressed="false">
               <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12Zm13 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/><path class="slash" d="M3 3l18 18"/></svg>
             </button>
           </div>
         </div>
+        <p class="field-hint" id="key-hint">Key 和自动暂存的草稿仅在本次会话有效。浏览器重启、扩展重载、停用或更新后，需重新输入 Key。</p>
         <div class="actions"><button id="test" class="secondary" type="button">测试连接</button><button id="save" class="save" type="submit">保存</button></div>
+        <div class="privacy-actions">
+          <button id="clear-service" class="text-action" type="button">清除服务配置</button>
+          <button id="revoke" class="text-action" type="button">撤回同意</button>
+        </div>
       </fieldset>
     </form>
     <div class="feedback" id="draft-state" hidden>
       <span id="draft-notice" role="status"></span>
       <button id="discard-draft" type="button">放弃修改</button>
     </div>
+    </section>
+    <section id="confirm-action" aria-labelledby="confirm-text" hidden>
+      <p id="confirm-text"></p>
+      <div class="actions">
+        <button id="cancel-action" type="button" class="secondary">取消</button>
+        <button id="proceed" type="button" class="save">确认清除</button>
+      </div>
+    </section>
     <p id="notice" class="notice" role="status" aria-live="polite"></p>
   </main>
   <script type="module" src="popup.js"></script>

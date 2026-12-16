@@ -20,7 +20,13 @@ test('empty, negative, nonfinite and offscreen screenshot rectangles are rejecte
 });
 test('image network reads restrict protocols and reject authentication URLs', () => {
   assert.equal(imageOrigin('https://cdn.example/a.png'), 'https://cdn.example/*');
+  for (const host of ['localhost', '127.0.0.1', '[::1]']) assert.equal(imageOrigin('http://' + host + ':3000/a.png'), 'http://' + host + '/*');
   for (const url of ['file:///secret', 'chrome://settings', 'javascript:alert(1)', 'https://user:pass@site.example/a']) assert.throws(() => imageOrigin(url));
+});
+test('a remote HTTP image is rejected before the network request', async () => {
+  let fetched = false;
+  await assert.rejects(readRemoteImage('http://cdn.example/a.png', { fetchImpl: async () => { fetched = true; } }), { code: 'IMAGE_READ' });
+  assert.equal(fetched, false);
 });
 test('oversize remote image stops reading before decoder and never sends browser credentials', async () => {
   let init;

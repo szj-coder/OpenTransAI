@@ -1,3 +1,4 @@
+import { installed } from './memory-storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
@@ -64,10 +65,10 @@ test('translation parsing and stream failures carry their own stage', async () =
 });
 
 function fixture(fetchImpl = async () => response('```json\n{}\n```')) {
-  const values = { settings: { ...settings }, configurationRevision: 'revision-1' };
+  const { storage, local: values } = installed(settings, 'revision-1');
   const api = {
     runtime: { id: 'test', getURL: p => 'chrome-extension://test/' + p },
-    storage: { local: { setAccessLevel: async () => {}, get: async () => structuredClone(values), set: async next => Object.assign(values, structuredClone(next)) } },
+    storage,
     permissions: { contains: async () => true },
   };
   return { values, api, service: createService(api, { fetchImpl }) };
@@ -84,7 +85,8 @@ test('errors survive service restart and correlate with requests without exposin
   assert.equal(entries[0].provider, 'openai');
   assert.equal(entries[0].configRevision, 'revision-1');
   assert.doesNotMatch(JSON.stringify(entries), /PRIVATE_KEY|data:image|private|```/);
-  assert.equal(f.values.settings.apiKey, 'PRIVATE_KEY');
+  assert.equal('apiKey' in f.values.settings, false);
+  assert.equal((await f.api.storage.session.get()).serviceKey.apiKey, 'PRIVATE_KEY');
   await restarted.handle({ type: 'DIAGNOSTICS_CLEAR' }, viewer);
   assert.deepEqual((await restarted.handle({ type: 'DIAGNOSTICS_GET' }, viewer)).entries, []);
 });

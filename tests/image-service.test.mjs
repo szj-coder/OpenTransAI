@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createService } from '../extension/lib/service.js';
 import { DEFAULT_SETTINGS } from '../extension/lib/core.js';
 import { webcrypto } from 'node:crypto';
-import { memoryStorage } from './memory-storage.js';
+import { installed } from './memory-storage.js';
 globalThis.crypto ||= webcrypto;
 
 const sender = { id: 'extension-id', tab: { id: 7, windowId: 1 }, frameId: 2, documentId: 'child-doc', url: 'https://site.example/frame' };
@@ -11,10 +11,10 @@ const top = { ...sender, frameId: 0, documentId: 'top-doc' };
 const popup = { id: 'extension-id', url: 'chrome-extension://extension-id/popup.html' };
 function fixture({ allowed = true, imageReader, fetchImpl } = {}) {
   const messages = [], windows = [];
-  let values = { settings: { ...DEFAULT_SETTINGS, apiKey: 'test-secret' } };
+  const { storage } = installed({ ...DEFAULT_SETTINGS, apiKey: 'test-secret' });
   const api = {
     runtime: { id: 'extension-id', getURL: p => 'chrome-extension://extension-id/' + p },
-    storage: { session: memoryStorage(), local: { setAccessLevel: async () => {}, get: async () => values, set: async x => { values = { ...values, ...x }; } } },
+    storage,
     permissions: { contains: async () => allowed },
     tabs: {
       sendMessage: async (tabId, message, options) => { messages.push({ tabId, message, options }); return imageReader ? imageReader(message) : { ok: true }; },

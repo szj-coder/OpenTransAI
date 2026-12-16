@@ -60,9 +60,6 @@
     for (const name of typography) target.style.setProperty(name, computed.getPropertyValue(name));
   };
   let instance, resumeFromHistory = false;
-  A.listen(window, 'pageshow', event => {
-    if (event.persisted && resumeFromHistory) { resumeFromHistory = false; A.createRedditTranslation(); }
-  });
   A.createRedditTranslation = () => {
     if (instance || !A.alive()) return instance;
     let disposed = false, status = null, statusVersion = 0, timer = null, url = location.href;
@@ -326,7 +323,12 @@
     document.addEventListener('visibilitychange', visibility);
     void refreshStatus().catch(() => {}); return instance;
   };
-  if (window === window.top && location.protocol === 'https:' && HOSTS.includes(location.hostname)) A.createRedditTranslation();
+  A.whenEnabled(() => {
+    if (resumeFromHistory || (window === window.top && location.protocol === 'https:' && HOSTS.includes(location.hostname))) {
+      resumeFromHistory = false;
+      return A.createRedditTranslation()?.dispose;
+    }
+  });
   };
   if (globalThis.OpenTransAIPage) initialize(); else globalThis.OpenTransAIBoot.wait(initialize);
 })();

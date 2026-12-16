@@ -1,9 +1,11 @@
+import { installed } from '/tests/memory-storage.js';
 import { errorResponse } from '/extension/lib/errors.js';
 // Browser-only test fixture. Production popup.js never imports this adapter.
 import { DEFAULT_SETTINGS } from '/extension/lib/core.js';
 import { createService } from '/extension/lib/service.js';
 const settingsKey = 'opentransai-test-settings', revisionKey = 'opentransai-test-revision', draftKey = 'opentransai-test-session';
-const readSettings = () => JSON.parse(sessionStorage.getItem(settingsKey) || 'null') || { ...DEFAULT_SETTINGS };
+const sessionData = () => JSON.parse(sessionStorage.getItem(draftKey) || '{}');
+const readSettings = () => JSON.parse(sessionStorage.getItem(settingsKey) || 'null') || { ...DEFAULT_SETTINGS, baseUrl: '', model: '' };
 const settingsApi = {
   tabs: { query: async () => [] },
   runtime: { id: 'preview-only', getURL: path => `${location.origin}/preview/${path}` },
@@ -11,13 +13,13 @@ const settingsApi = {
   storage: {
     local: {
       setAccessLevel: async () => {},
-      get: async () => ({ settings: readSettings(), configurationRevision: sessionStorage.getItem(revisionKey) || 'legacy' }),
-      set: async next => { if (next.settings) sessionStorage.setItem(settingsKey, JSON.stringify(next.settings)); if (next.configurationRevision) sessionStorage.setItem(revisionKey, next.configurationRevision); },
+      get: async () => ({ privacyConsentVersion: Number(sessionStorage.getItem('opentransai-test-consent') ?? 1), settings: readSettings(), configurationRevision: sessionStorage.getItem(revisionKey) || 'legacy' }),
+      set: async next => { if (next.privacyConsentVersion !== undefined) sessionStorage.setItem('opentransai-test-consent', next.privacyConsentVersion); if (next.settings) sessionStorage.setItem(settingsKey, JSON.stringify(next.settings)); if (next.configurationRevision) sessionStorage.setItem(revisionKey, next.configurationRevision); },
     },
     session: {
-      setAccessLevel: async () => {}, get: async () => JSON.parse(sessionStorage.getItem(draftKey) || '{}'),
-      set: async next => { if (scenario === 'draft-error') throw Error('simulated draft failure'); sessionStorage.setItem(draftKey, JSON.stringify(next)); },
-      remove: async () => sessionStorage.removeItem(draftKey),
+      setAccessLevel: async () => {}, get: async () => sessionData(),
+      set: async next => { if (scenario === 'draft-error' && next.settingsDraft) throw Error('simulated draft failure'); sessionStorage.setItem(draftKey, JSON.stringify({ ...sessionData(), ...next })); },
+      remove: async key => { const data = sessionData(); delete data[key]; sessionStorage.setItem(draftKey, JSON.stringify(data)); },
     },
   },
 };
@@ -55,14 +57,11 @@ if (new URLSearchParams(location.search).has('entryError')) {
 // Exercise the real diagnostic service/storage boundary with disposable fixture data.
 let diagnosticsReady;
 if (location.pathname.endsWith('/diagnostics.html')) {
-  const values = { settings: { ...DEFAULT_SETTINGS, apiKey: 'fixture-key', model: '<b>fixture-model</b>' } };
+  const { storage } = installed({ ...DEFAULT_SETTINGS, apiKey: 'fixture-key', model: '<b>fixture-model</b>' });
   const api = {
     runtime: { id: 'preview-only', getURL: path => `chrome-extension://preview-only/${path}` },
     permissions: { contains: async () => true },
-    storage: { local: {
-      setAccessLevel: async () => {}, get: async () => structuredClone(values),
-      set: async next => Object.assign(values, structuredClone(next)),
-    } },
+    storage,
   };
   const service = createService(api, { fetchImpl: async () => new Response(JSON.stringify({ choices: [{ message: { content: '```json\n{}\n```' } }] })) });
   diagnosticsReady = (async () => {
@@ -110,7 +109,7 @@ Object.defineProperty(window, 'chrome', { value: {
         try { return { ok: true, data: await (await diagnosticsReady)(message) }; }
         catch { return { ok: false, error: '模拟读取失败' }; }
       }
-      if (['SETTINGS_GET', 'SETTINGS_EDIT', 'SETTINGS_DRAFT_SAVE', 'SETTINGS_SAVE', 'STATUS', 'SET_ENABLED', 'SET_DEFAULT_LANGUAGE', 'START_CAPTURE', 'TEST'].includes(message.type)) {
+      if (['PRIVACY_ACCEPT', 'PRIVACY_REVOKE', 'SETTINGS_CLEAR', 'SETTINGS_GET', 'SETTINGS_EDIT', 'SETTINGS_DRAFT_SAVE', 'SETTINGS_SAVE', 'STATUS', 'SET_ENABLED', 'SET_DEFAULT_LANGUAGE', 'START_CAPTURE', 'TEST'].includes(message.type)) {
         if (scenario === 'save-error' && message.type === 'SETTINGS_SAVE') return { ok: false, error: '模拟保存失败，请重试。' };
         try { return { ok: true, data: await settingsService.handle(message, { id: 'preview-only', url: settingsApi.runtime.getURL('popup.html') }) }; }
         catch (error) { return { ok: false, ...errorResponse(error) }; }

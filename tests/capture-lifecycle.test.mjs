@@ -57,6 +57,8 @@ async function controller() {
   context.OpenTransAIPage.createCapture = options => (capture = createCapture(options));
   vm.runInContext(await readFile(new URL('../extension/content.js', import.meta.url), 'utf8'), context);
   const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+  await flush(); // Initial privacy status precedes all page listeners.
+  messages.length = 0;
   const captureLayer = layers.find(layer => layer.id === 'opentransai-capture');
   return {
     actions, capture, captureLayer, faults, messages, states, notices, pauses, frames, flush,

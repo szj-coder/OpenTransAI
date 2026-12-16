@@ -35,7 +35,7 @@
   };
   A.listen = (target, type, listener, options) => {
     if (!target || !A.alive()) return;
-    const guarded = event => { if (A.alive()) return listener(event); };
+    const guarded = event => { if (A.alive() && A.enabled !== false) return listener(event); };
     target.addEventListener(type, guarded, options);
     A.onInvalidated(() => target.removeEventListener(type, guarded, options));
   };
@@ -79,6 +79,46 @@
     if (!A.alive()) throw contextError();
     if (!response?.ok) throw E.fromResponse(response);
     return response.data;
+  };
+  // Before opt-in, only ask the worker for a boolean status. Do not inspect
+  // selections, posts or images. A newer broadcast beats an in-flight reply.
+  const starts = new Map();
+  let version = 0;
+  const enable = value => {
+    if (!A.alive() || A.enabled === value) return;
+    A.enabled = value;
+    for (const [start, stop] of starts) {
+      if (value) starts.set(start, start());
+      else stop?.();
+    }
+  };
+  const refresh = () => {
+    const id = ++version;
+    void A.send('STATUS').then(status => {
+      if (id === version) enable(status?.enabled === true);
+    }).catch(() => { if (id === version) enable(false); });
+  };
+  A.whenEnabled = start => {
+    if (!A.alive()) return;
+    if (!starts.size) {
+      const receive = message => {
+        if (message?.type === 'STATUS_CHANGED') { version++; enable(message.data?.enabled === true); }
+      };
+      const suspend = event => { if (event.persisted) { version++; enable(false); } };
+      const resume = event => { if (event.persisted) refresh(); };
+      try { chrome.runtime.onMessage.addListener(receive); } catch (error) { A.runtimeError(error); return; }
+      window.addEventListener('pagehide', suspend);
+      window.addEventListener('pageshow', resume);
+      A.onInvalidated(() => {
+        starts.clear();
+        window.removeEventListener('pagehide', suspend);
+        window.removeEventListener('pageshow', resume);
+        chrome.runtime?.onMessage.removeListener(receive);
+      });
+      A.enabled = false;
+      refresh();
+    }
+    starts.set(start, A.enabled ? start() : undefined);
   };
   A.viewport = () => {
     const v = window.visualViewport;

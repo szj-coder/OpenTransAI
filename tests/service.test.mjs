@@ -1,3 +1,4 @@
+import { installed } from './memory-storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createService } from '../extension/lib/service.js';
@@ -8,22 +9,19 @@ globalThis.crypto ||= webcrypto;
 const contentSender = { id: 'extension-id', tab: { id: 7 }, frameId: 0, url: 'https://example.com/' };
 const optionsSender = { id: 'extension-id', url: 'chrome-extension://extension-id/popup.html' };
 function setup({ configured = true, allowed = true, enabled = true, fetchImpl, permissionCheck, detectLanguage } = {}) {
-  let stored = configured ? { ...DEFAULT_SETTINGS, apiKey: 'private-key', enabled } : undefined;
+  const { storage, local, session } = installed(configured ? { ...DEFAULT_SETTINGS, apiKey: 'private-key', enabled } : { enabled });
   let access;
   const opened = [];
   const api = {
     runtime: { id: 'extension-id', getURL: p => 'chrome-extension://extension-id/' + p, openOptionsPage: async () => {} },
     tabs: { query: async () => [], create: async options => { opened.push(options.url); } },
-    storage: { local: {
-      setAccessLevel: async level => { access = level; },
-      get: async () => ({ settings: stored }),
-      set: async value => { if (Object.hasOwn(value, 'settings')) stored = value.settings; },
-    } },
+    storage,
     permissions: { contains: permissionCheck || (async () => allowed) },
     i18n: { detectLanguage },
   };
+  storage.local.setAccessLevel = async level => { access = level; };
   const service = createService(api, { fetchImpl });
-  return { service, stored: () => stored, access: () => access, opened };
+  return { service, stored: () => ({ ...local.settings, apiKey: session.serviceKey?.apiKey }), access: () => access, opened };
 }
 
 test('不再提供跳转独立配置页面的消息入口', async () => {

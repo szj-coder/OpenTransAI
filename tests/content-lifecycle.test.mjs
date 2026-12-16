@@ -77,6 +77,8 @@ async function controller({ child = false, missingRuntime = false } = {}) {
   Object.assign(context.OpenTransAIPage, widgets);
   vm.runInContext(await readFile(new URL('../extension/content.js', import.meta.url), 'utf8'), context);
   const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
+  await flush(); // Initial privacy status precedes all page listeners.
+  messages.length = 0;
   const dispatch = message => receive?.(message, null, () => {});
   return {
     ports, messages, notices, flush, panelHost, capture, chrome, runtime, timers, faults, listeners, document, selections,

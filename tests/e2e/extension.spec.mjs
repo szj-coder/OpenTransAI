@@ -38,7 +38,8 @@ const panel = (page, selector, action) => widget(page, 'opentransai-root', selec
 const selectTarget = (page, value) => widget(page, 'opentransai-root', 'select', 'change', value);
 const test = base.extend({
   authorized: [true, { option: true }],
-  app: async ({ authorized }, use, info) => {
+  fresh: [false, { option: true }],
+  app: async ({ authorized, fresh }, use, info) => {
     const work = await mkdtemp(join(tmpdir(), 'opentransai-e2e-'));
     let mode = 'normal', requests = 0, aborted = 0;
     const server = createServer(async (req, res) => {
@@ -98,11 +99,17 @@ const test = base.extend({
     const worker = context.serviceWorkers()[0] || await context.waitForEvent('serviceworker');
     const id = new URL(worker.url()).host;
     const configure = async () => worker.evaluate(async baseUrl => {
-      await chrome.storage.local.set({ configurationRevision: 'e2e-config', settings: { provider: 'openai', baseUrl, model: 'fixture-model', apiKey: 'fixture-only-key', defaultLanguage: 'zh-CN', enabled: true } });
+      await chrome.storage.local.set({ privacyConsentVersion: 1, configurationRevision: 'e2e-config', settings: { provider: 'openai', baseUrl, model: 'fixture-model', defaultLanguage: 'zh-CN', enabled: true } });
+      await chrome.storage.session.set({ serviceKey: { configRevision: 'e2e-config', provider: 'openai', baseUrl, apiKey: 'fixture-only-key' } });
     }, authorized ? origin + '/v1' : 'https://ungranted.invalid/v1');
-    await configure();
+    if (!fresh) await configure();
     const page = await context.newPage(); await page.goto(origin + '/page');
     const tabId = await worker.evaluate(async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0].id);
+    // A document can finish loading while the worker is still checking consent.
+    // Wait for the actual content script before synthesizing input.
+    const waitForEntry = async id => expect.poll(() => worker.evaluate(async tabId =>
+      (await chrome.tabs.sendMessage(tabId, { type: 'CAPTURE_SUPPORTED' }, { frameId: 0 }).catch(() => null))?.ok, id)).toBe(true);
+    if (!fresh) await waitForEntry(tabId);
     const popup = async () => { const page = await context.newPage(); await page.goto(`chrome-extension://${id}/popup.html`); return page; };
     const restart = async () => {
       await worker.evaluate(() => { globalThis.__restartMarker = true; });
@@ -113,6 +120,7 @@ const test = base.extend({
     try {
       await use({ context, worker, page, origin, id, tabId, popup, restart, errors, mode: value => { mode = value; }, counts: () => ({ requests, aborted }),
         async select(tab = page) {
+          if (tab !== page) await waitForEntry(await worker.evaluate(async () => (await chrome.tabs.query({ active: true, currentWindow: true }))[0].id));
           await tab.evaluate(() => { const text = document.querySelector('#source'), range = document.createRange(); range.selectNodeContents(text); getSelection().removeAllRanges(); getSelection().addRange(range); text.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, composed: true, clientX: 40, clientY: 40 })); });
           await expect.poll(() => widget(tab, 'opentransai-entry', '.translate').then(x => x?.width > 0)).toBe(true);
           await widget(tab, 'opentransai-entry', '.translate', 'click');
@@ -154,6 +162,101 @@ async function checkOpening(page, info, name, selection, above = false) {
   await expect(page.locator('#opentransai-root')).toBeHidden();
   await page.evaluate(() => { window.firstPanel = null; });
 }
+test.describe('MV3 privacy', () => {
+  test.use({ fresh: true });
+  test('first use, bilingual offline policy, withdrawal and renewed consent', async ({ app }, info) => {
+    const { page, context, worker } = app;
+    const posts = await context.newPage();
+    await posts.goto('https://x.com/home');
+    const entry = posts.locator('[data-opentransai-x-entry]');
+    const popup = await app.popup();
+    await popup.setViewportSize({ width: 400, height: 600 });
+    await expect(popup.locator('#consent')).toBeVisible();
+    await expect(popup.locator('#controls')).toBeHidden();
+    await popup.locator('body').screenshot({ path: info.outputPath('first-use.png') });
+    const selectWord = async () => {
+      await page.bringToFront();
+      await page.locator('#source').dblclick({ position: { x: 17, y: 8 } });
+      expect(await page.evaluate(() => getSelection().toString().trim())).toBe('Hello');
+    };
+    await selectWord();
+    const [policy] = await Promise.all([context.waitForEvent('page'), popup.locator('.privacy-link').click()]);
+    await expect(policy).toHaveURL('chrome-extension://' + app.id + '/privacy/index.html');
+    await policy.setViewportSize({ width: 360, height: 640 });
+    for (const [language, title] of [['zh', '隐私政策'], ['en', 'Privacy Policy'], ['zh', '隐私政策']]) {
+      await policy.locator('a[href="#' + language + '"]').click();
+      await expect(policy.getByRole('heading', { level: 1 })).toHaveText(title);
+      expect(await policy.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+    }
+    expect(await policy.evaluate(() => performance.getEntriesByType('resource').filter(r => /^https?:/.test(r.name)))).toEqual([]);
+    await policy.close();
+    await expect(entry).toHaveCount(0);
+    await expect(page.locator('#opentransai-entry')).toHaveCount(0);
+    await Promise.all([popup.waitForEvent('close'), popup.locator('#decline').click()]);
+    expect(await worker.evaluate(() => chrome.storage.local.get('privacyConsentVersion'))).toEqual({});
+    const second = await app.popup();
+    await second.locator('#agree').click();
+    await expect(second.locator('#settings-form')).toBeVisible();
+    await expect(entry).toBeVisible();
+    await selectWord();
+    await expect(page.locator('#opentransai-entry')).toBeVisible();
+    await second.locator('#revoke').click();
+    await second.locator('#proceed').click();
+    await expect(second.locator('#consent')).toBeVisible();
+    await expect(entry).toHaveCount(0);
+    await expect(page.locator('#opentransai-entry')).toBeHidden();
+    await second.locator('#agree').click();
+    await expect(entry).toHaveCount(1);
+    expect(app.counts().requests).toBe(0);
+  });
+  test('saved and draft credentials stay in session memory and clearing is explicit', async ({ app }, info) => {
+    const popup = await app.popup(), key = 'fixture-only-privacy-key';
+    await popup.locator('#agree').click();
+    await popup.setViewportSize({ width: 400, height: 600 });
+    await expect(popup.locator('#settings-form')).toBeVisible();
+    await popup.locator('body').screenshot({ path: info.outputPath('settings.png') });
+    await popup.locator('#base-url').fill(app.origin + '/v1');
+    await popup.locator('#model').fill('fixture-model');
+    await popup.locator('#api-key').fill(key);
+    await expect(popup.locator('#draft-notice')).toContainText('已暂存');
+    const stored = () => app.worker.evaluate(async () => ({
+      local: await chrome.storage.local.get(null), session: await chrome.storage.session.get(['settingsDraft', 'serviceKey']),
+    }));
+    const draft = await stored();
+    expect(draft.session.settingsDraft.draft.apiKey).toBe(key);
+    expect(JSON.stringify(draft.local)).not.toContain(key);
+    await popup.locator('#test').click();
+    await expect(popup.locator('#notice')).toContainText('连接成功');
+    expect(app.counts().requests).toBe(1);
+    await Promise.all([popup.waitForEvent('close'), popup.locator('#save').click()]);
+    const saved = await stored();
+    expect(JSON.stringify(saved.local)).not.toContain(key);
+    expect(saved.session.serviceKey.apiKey).toBe(key);
+    expect(saved.session.settingsDraft).toBeUndefined();
+    const editor = await app.popup();
+    await editor.locator('#service-toggle').click();
+    await expect(editor.locator('#api-key')).toHaveValue(key);
+    await editor.locator('#base-url').fill('https://example.invalid/v1');
+    await expect(editor.locator('#api-key')).toHaveValue('');
+    await editor.locator('#discard-draft').click();
+    await expect(editor.locator('#api-key')).toHaveValue(key);
+    await editor.locator('#clear-service').click();
+    await editor.locator('#cancel-action').click();
+    expect((await stored()).session.serviceKey.apiKey).toBe(key);
+    const other = await app.popup();
+    await other.locator('#service-toggle').click();
+    await other.locator('#reveal').click();
+    await expect(other.locator('#api-key')).toHaveValue(key);
+    await editor.locator('#clear-service').click();
+    await editor.locator('#proceed').click();
+    await expect(editor.locator('#notice')).toContainText('已清除');
+    await expect(editor.locator('#api-key')).toHaveValue('');
+    await expect(other.locator('#api-key')).toHaveValue('');
+    await expect(other.locator('#base-url')).toHaveValue('');
+    expect((await stored()).session).toEqual({});
+    expect(app.counts().requests).toBe(1);
+  });
+});
 test('MV3 text starts beside each selection even when the page resizes during popover opening', async ({ app }, info) => {
   const { page } = app;
   await observeOpening(page, true);
@@ -207,6 +310,18 @@ test('MV3 maps single and nested cross-origin selections through scaled frame bo
     node.style.cssText = 'position:absolute;left:84px;top:75px;margin:0;font:20px system-ui';
     node.textContent = 'Evergreen';
   });
+  // Each out-of-process frame checks consent independently. The top-level
+  // toolbar probe cannot tell us when a child has installed its listeners.
+  for (const child of [page.frame({ url: 'https://reader.example/article' }), page.frame({ url: 'https://nested.example/book' })]) {
+    const cdp = await context.newCDPSession(child);
+    let contextId;
+    cdp.on('Runtime.executionContextCreated', ({ context }) => {
+      if (context.origin === 'chrome-extension://' + app.id) contextId = context.id;
+    });
+    await cdp.send('Runtime.enable');
+    await expect.poll(async () => contextId && (await cdp.send('Runtime.evaluate', { contextId, expression: 'globalThis.OpenTransAIPage?.enabled' })).result.value).toBe(true);
+    await cdp.detach();
+  }
   // Drive the pointer in top-level pixels. Locator.click does not account
   // for the transform on an out-of-process iframe in this browser.
   for (const [frame, name, dx, dy] of [[outer, 'frame', 0, 0], [inner, 'nested', 145 + 4, 190 + 4]]) {

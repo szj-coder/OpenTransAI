@@ -1,7 +1,7 @@
 import { errorResponse } from '/extension/lib/errors.js';
 import { createService } from '/extension/lib/service.js';
 import { DEFAULT_SETTINGS } from '/extension/lib/core.js';
-import { memoryStorage } from '/tests/memory-storage.js';
+import { installed } from '/tests/memory-storage.js';
 const formattedSource = '# Product guide\n\nRead the **important** notes.\n\n## Steps\n\n3. Open the box\n7. Check all items\n\n| Item | Count | Note |\n| --- | ---: | --- |\n| A | 0 | |\n| B | 12 | Ready |\n\n```js\n  const total = 12;\n```\n\n<img src=x onerror=alert(1)> [link](https://example.test)';
 const formattedResult = '# 产品说明\n\n请阅读**重要**说明。\n\n## 操作步骤\n\n3. 打开包装\n7. 检查物品\n\n| 物品 | 数量 | 备注 |\n| --- | ---: | --- |\n| A | 0 | |\n| B | 12 | 就绪 |\n\n```js\n  const total = 12;\n```\n\n<img src=x onerror=alert(1)> [link](https://example.test)';
 const literalResult = '他说 "你好"。\n\n路径：C:\\temp\\file\n\n```json\n{"example":"原样保留"}\n```';
@@ -24,9 +24,12 @@ async function deliver(message, frameId = 0) {
   }
   return {};
 }
+const { storage, local, session } = installed({ ...DEFAULT_SETTINGS, apiKey: 'fixture-key' });
+Object.defineProperty(local.settings, 'enabled', { enumerable: true, get: () => state.enabled });
+Object.defineProperty(session.serviceKey, 'apiKey', { enumerable: true, get: () => state.configured ? 'fixture-key' : '' });
 const api = {
   runtime: { id: sender.id, getURL: path => '/extension/' + path, onMessage: { addListener(fn) { listeners.push({ fn, frameId: 0 }); } } },
-  storage: { session: memoryStorage(), local: { setAccessLevel: async () => {}, get: async () => ({ settings: { ...DEFAULT_SETTINGS, apiKey: state.configured ? 'fixture-key' : '', enabled: state.enabled } }), set: async () => {} } },
+  storage,
   permissions: { contains: async () => state.permission },
   tabs: { sendMessage: async (_tab, message, options) => options ? deliver(message, options.frameId ?? (options.documentId === 'iframe-doc' ? 2 : 0)) : (await Promise.all([deliver(message), deliver(message, 2)]))[0], get: async () => ({ ...sender.tab, active: true, url: location.href }), query: async () => [{ ...sender.tab, active: true }] },
   windows: { create: async () => ({ id: 3 }) },

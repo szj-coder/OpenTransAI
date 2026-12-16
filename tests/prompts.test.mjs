@@ -1,3 +1,4 @@
+import { installed } from './memory-storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
@@ -28,13 +29,9 @@ async function captureOCR(provider) {
   return body;
 }
 function service(provider, fetchImpl) {
-  let values = { settings: settings(provider) };
   return createService({
     runtime: { id: 'test-extension', getURL: path => `chrome-extension://test-extension/${path}` },
-    storage: { local: {
-      setAccessLevel: async () => {}, get: async () => values,
-      set: async next => { values = { ...values, ...next }; },
-    } },
+    storage: installed(settings(provider)).storage,
     permissions: { contains: async () => true },
   }, { fetchImpl });
 }

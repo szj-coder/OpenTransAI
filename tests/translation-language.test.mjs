@@ -1,3 +1,4 @@
+import { installed } from './memory-storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { webcrypto } from 'node:crypto';
@@ -75,10 +76,10 @@ test('非流式代码别名使用相同校验结果', async () => {
 
 test('三协议真实方向错误不泄出分片，服务日志可读到预期和返回代码', async () => {
   for (const provider of ['openai', 'anthropic', 'gemini']) {
-    const values = { settings: { ...settings, provider }, configurationRevision: 'revision-1' };
+    const { storage } = installed({ ...settings, provider }, 'revision-1');
     const api = {
       runtime: { id: 'test', getURL: path => 'chrome-extension://test/' + path },
-      storage: { local: { setAccessLevel: async () => {}, get: async () => structuredClone(values), set: async next => Object.assign(values, structuredClone(next)) } },
+      storage,
       permissions: { contains: async () => true },
     };
     const service = createService(api, { fetchImpl: async () => streamResponse(provider, JSON.stringify({ ...result, targetLanguage: 'ja', translation: 'PRIVATE_TRANSLATION' })) });

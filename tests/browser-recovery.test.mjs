@@ -8,7 +8,7 @@ const page = { id: 'recovery', tab: { id: 7 }, frameId: 0, documentId: 'top-doc'
 const child = { ...page, frameId: 2, documentId: 'child-doc' };
 const popup = { id: page.id, url: 'chrome-extension://recovery/popup.html' };
 function fixture() {
-  const values = {}, local = { settings: { ...DEFAULT_SETTINGS, apiKey: 'private-test-key' } }, notifications = [], windows = [];
+  const values = {}, local = { privacyConsentVersion: 1, settings: { ...DEFAULT_SETTINGS } }, notifications = [], windows = [];
   let source;
   const api = {
     runtime: { id: page.id, getURL: path => 'chrome-extension://recovery/' + path },

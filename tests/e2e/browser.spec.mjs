@@ -186,7 +186,7 @@ test('boundary: a maximum-length service draft survives rapid edits, collapse an
   await expect(model).not.toHaveValue(sampleModel);
 });
 
-test('boundary: session storage failure leaves a recoverable form and explicit save persists independently', async ({ page, preview }) => {
+test('boundary: a failed draft write leaves a recoverable form and the session key can still be saved', async ({ page, preview }) => {
   await page.goto(preview + '/preview/popup.html?scenario=draft-error');
   await page.locator('#base-url').fill('https://example.test/v1');
   await page.locator('#model').fill('draft-recovery');

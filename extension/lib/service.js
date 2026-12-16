@@ -1,5 +1,6 @@
 import { errorResponse, normalizeError } from './errors.js';
-import { DEFAULT_SETTINGS, validateSettings, validateText, validateImage, parseRecognition, permissionOrigin, translate, recognizeImage, chooseTargetLanguage, canReuseRecognizedText, LANGUAGES } from './core.js';
+import { createSettingsStore } from './settings-store.js';
+import { validateSettings, validateText, validateImage, parseRecognition, permissionOrigin, translate, recognizeImage, chooseTargetLanguage, canReuseRecognizedText, LANGUAGES } from './core.js';
 import { createBrowserActions } from './browser-actions.js';
 import { createDiagnostics } from './diagnostics.js';
 import { createEntryErrors } from './entry-errors.js';
@@ -7,7 +8,8 @@ import { createProgressSender } from './progress-sender.js';
 import { convertChineseText, detectChineseSelection, isChineseLanguage, isChineseTarget } from './chinese-script.js';
 
 export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
-  const ready = api.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
+  const store = createSettingsStore(api.storage);
+  const { ready } = store;
   const diagnostics = createDiagnostics(api.storage.local, { ready });
   const entryErrors = createEntryErrors(api, diagnostics);
   const active = new Map();
@@ -20,39 +22,25 @@ export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
     } catch { /* Only known HTTPS page senders may start inline tasks. */ }
     return null;
   };
-  let configRevision = 'legacy';
-  const read = async () => {
-    const values = await api.storage.local.get(['settings', 'configurationRevision']);
-    configRevision = values.configurationRevision || 'legacy';
-    const { thinking: _thinking, ...settings } = values.settings || {};
-    return { ...DEFAULT_SETTINGS, ...settings };
+  const connectionTests = new Set();
+  const abortRequests = () => {
+    for (const entry of active.values()) entry.controller.abort();
+    for (const controller of connectionTests) controller.abort();
   };
-  let writes = Promise.resolve();
-  const enqueueWrite = operation => {
-    const task = writes.then(operation);
-    writes = task.catch(() => {});
-    return task;
+  let statusSequence = 0;
+  const broadcast = async data => {
+    const sequence = ++statusSequence;
+    const tabs = await api.tabs.query({}).catch(() => []);
+    // A slow tab lookup must not re-enable pages after a later withdrawal.
+    if (sequence !== statusSequence) return data;
+    // Consent changes apply to selections in every frame, including iframes.
+    await Promise.all(tabs.map(tab => api.tabs.sendMessage(tab.id, { type: 'STATUS_CHANGED', data }).catch(() => {})));
+    return data;
   };
-  let draftReady;
-  const draftStorage = async () => {
-    const storage = api.storage.session;
-    if (!storage) throw new Error('暂时无法保留配置草稿，请保存配置后再关闭。');
-    draftReady ||= storage.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' }).catch(error => { draftReady = null; throw error; });
-    await draftReady;
-    return storage;
-  };
-  const updateSettings = (update, revise = false) => {
-    return enqueueWrite(async () => {
-      const settings = update(await read());
-      const revision = revise ? crypto.randomUUID() : configRevision;
-      await api.storage.local.set({ settings, configurationRevision: revision });
-      configRevision = revision;
-      const tabs = await api.tabs.query({}).catch(() => []);
-      await Promise.all(tabs.map(tab => api.tabs.sendMessage(tab.id, { type: 'STATUS_CHANGED', data: publicStatus(settings) }, { frameId: 0 }).catch(() => {})));
-      // Revision checking also prevents stale restoration if cleanup fails.
-      if (revise && api.storage.session) await api.storage.session.remove('settingsDraft').catch(() => {});
-      return settings;
-    });
+  const updateSettings = async (update, revise = false, expected) => {
+    const status = publicStatus(await store.update(update, revise, expected));
+    if (!status.enabled || revise) abortRequests();
+    return broadcast(status);
   };
   const trusted = sender => ['popup.html'].some(path => sender.url?.split(/[?#]/)[0] === api.runtime.getURL(path));
   const requireTrusted = sender => { if (!trusted(sender)) throw new Error('没有操作设置的权限。'); };
@@ -61,7 +49,7 @@ export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
       throw Object.assign(new Error('尚未授权访问 AI 服务，请打开设置，点击保存配置并允许访问。'), { code: 'PERMISSION' });
     }
   };
-  const publicStatus = settings => ({
+  const publicStatus = ({ settings, configRevision }) => ({
     enabled: settings.enabled, defaultLanguage: settings.defaultLanguage, provider: settings.provider,
     configured: Boolean(settings.apiKey && settings.model && settings.baseUrl),
     configRevision,
@@ -93,22 +81,45 @@ export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
       if (active.get(channel) === entry) active.delete(channel);
     }
   }
-  const browser = createBrowserActions(api, { requireTrusted, readStatus: async () => publicStatus(await read()), runOperation, fetchImpl });
+  const browser = createBrowserActions(api, { requireTrusted, readStatus: async () => publicStatus(await store.read()), runOperation, fetchImpl });
 
   async function handleRequest(message, sender, { signal, onProgress, onPhase, onRecognized, onActivity, onCancelled } = {}, context = {}) {
     if (sender?.id !== api.runtime.id) throw new Error('没有访问扩展的权限。');
     await ready;
     if (signal?.aborted) throw new Error('翻译已取消。');
     if (!message || typeof message.type !== 'string') throw new Error('无效请求。');
+    if (message.type === 'SETTINGS_EDIT') { requireTrusted(sender); return store.edit(); }
+    if (message.type === 'PRIVACY_ACCEPT') {
+      requireTrusted(sender);
+      return broadcast(publicStatus(await store.accept(message.version)));
+    }
+    if (message.type === 'PRIVACY_REVOKE' || message.type === 'SETTINGS_CLEAR') {
+      requireTrusted(sender);
+      const revoke = message.type === 'PRIVACY_REVOKE';
+      // Cancel immediately, then cover requests admitted during storage I/O.
+      abortRequests();
+      await browser.reset();
+      const current = await store.clear(revoke);
+      abortRequests();
+      const enabled = !revoke && await store.accepted();
+      await broadcast(enabled ? publicStatus(current) : { enabled: false, configured: false });
+      return {};
+    }
+    // The user can review and clear existing local diagnostics even after withdrawal.
+    if (['DIAGNOSTICS_GET', 'DIAGNOSTICS_CLEAR'].includes(message.type)) {
+      if (!trusted(sender) && sender.url?.split(/[?#]/)[0] !== api.runtime.getURL('diagnostics.html')) throw new Error('没有读取诊断日志的权限。');
+      return message.type === 'DIAGNOSTICS_GET' ? diagnostics.list() : diagnostics.clear();
+    }
+    if (!await store.accepted()) {
+      if (message.type === 'STATUS') return { enabled: false, configured: false };
+      throw Object.assign(new Error('请先打开设置并同意隐私说明。'), { code: 'DISABLED' });
+    }
+    context.consented = true;
     if (['ENTRY_ERROR_GET', 'ENTRY_ERROR_CLEAR'].includes(message.type)) {
       requireTrusted(sender);
       if (!Number.isSafeInteger(message.tabId) || message.tabId < 0) throw new Error('无效标签页。');
       if (message.type === 'ENTRY_ERROR_GET') return entryErrors.get(message.tabId);
       await entryErrors.clear(message.tabId); return {};
-    }
-    if (['DIAGNOSTICS_GET', 'DIAGNOSTICS_CLEAR'].includes(message.type)) {
-      if (!trusted(sender) && sender.url?.split(/[?#]/)[0] !== api.runtime.getURL('diagnostics.html')) throw new Error('没有读取诊断日志的权限。');
-      return message.type === 'DIAGNOSTICS_GET' ? diagnostics.list() : diagnostics.clear();
     }
     if (message.type === 'IMAGE_DIGEST') {
       validateImage(message.image);
@@ -118,23 +129,12 @@ export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
       const digest = [...new Uint8Array(await crypto.subtle.digest('SHA-256', payload))].map(n => n.toString(16).padStart(2, '0')).join('');
       return { digest };
     }
-    if (message.type === 'STATUS') return publicStatus(await read());
+    if (message.type === 'STATUS') return publicStatus(await store.read());
     if (message.type === 'LOCAL_LANGUAGE') {
       const text = validateText(message.text);
       return { sourceLanguage: await detectChineseSelection(api.i18n, text, undefined, message.languageHint) };
     }
-    if (message.type === 'SETTINGS_GET') { requireTrusted(sender); return read(); }
-    if (message.type === 'SETTINGS_EDIT') {
-      requireTrusted(sender);
-      return enqueueWrite(async () => {
-        const settings = await read();
-        let stored, draftUnavailable = false;
-        try { stored = (await (await draftStorage()).get('settingsDraft')).settingsDraft; }
-        catch { draftUnavailable = true; }
-        const { thinking: _thinking, ...draft } = stored?.draft || {};
-        return { settings, configRevision, draft: stored?.configRevision === configRevision ? draft : null, draftUnavailable };
-      });
-    }
+    if (message.type === 'SETTINGS_GET') { requireTrusted(sender); return (await store.read()).settings; }
     if (message.type === 'SETTINGS_DRAFT_SAVE') {
       requireTrusted(sender);
       const raw = message.draft;
@@ -145,47 +145,43 @@ export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
             Object.entries({ baseUrl: 2048, model: 200, apiKey: 2000 }).some(([key, limit]) => typeof raw[key] !== 'string' || raw[key].length > limit)) throw new Error('无效配置草稿。');
         draft = Object.fromEntries(['provider', 'baseUrl', 'model', 'apiKey', 'defaultLanguage'].map(key => [key, raw[key]]));
       }
-      return enqueueWrite(async () => {
-        await read();
-        if (message.configRevision !== configRevision) throw new Error('已保存配置已变化，请重新打开设置后再修改。');
-        const storage = await draftStorage();
-        if (draft) await storage.set({ settingsDraft: { configRevision, draft } });
-        else await storage.remove('settingsDraft');
-        return {};
-      });
+      return store.draft(draft, message.configRevision);
     }
     if (message.type === 'SETTINGS_SAVE') {
       requireTrusted(sender);
       const settings = validateSettings(message.settings);
       await authorize(settings);
-      const saved = await updateSettings(current => ({
+      return updateSettings(current => ({
         ...settings, enabled: current.enabled,
         defaultLanguage: message.keepLanguage ? current.defaultLanguage : settings.defaultLanguage,
-      }), true);
-      return publicStatus(saved);
+      }), true, message.configRevision);
     }
     if (message.type === 'SET_DEFAULT_LANGUAGE') {
       requireTrusted(sender);
       const { defaultLanguage } = message;
       if (typeof defaultLanguage !== 'string' || !Object.hasOwn(LANGUAGES, defaultLanguage)) throw new Error('无效语言。');
       // Like the switch, this independent preference must not commit or invalidate a service draft.
-      return publicStatus(await updateSettings(current => ({ ...current, defaultLanguage })));
+      return updateSettings(current => ({ ...current, defaultLanguage }));
     }
     if (message.type === 'SET_ENABLED') {
       requireTrusted(sender);
       if (typeof message.enabled !== 'boolean') throw new Error('无效开关状态。');
-      const settings = await updateSettings(current => ({ ...current, enabled: message.enabled }));
-      if (!settings.enabled) for (const entry of active.values()) entry.controller.abort();
-      return publicStatus(settings);
+      return updateSettings(current => ({ ...current, enabled: message.enabled }));
     }
     if (message.type === 'TEST') {
       requireTrusted(sender);
       context.settings = message.settings;
       const settings = validateSettings(message.settings);
-      await authorize(settings);
-      const start = Date.now();
-      const result = await translate('Hello, world!', settings, { fetchImpl, onProgress() {} });
-      return { ...result, elapsedMs: Date.now() - start };
+      const controller = new AbortController();
+      connectionTests.add(controller);
+      try {
+        await authorize(settings);
+        const current = await store.read();
+        if (message.configRevision && message.configRevision !== current.configRevision) throw Object.assign(new Error('服务配置已变化，请重试。'), { code: 'CONFIG_CHANGED' });
+        const start = Date.now();
+        const result = await translate('Hello, world!', settings, { fetchImpl, signal: controller.signal, onProgress() {} });
+        return { ...result, elapsedMs: Date.now() - start };
+      } finally { connectionTests.delete(controller); }
     }
     const channel = channelFor(sender, message);
     if (message.type === 'CANCEL') {
@@ -203,7 +199,7 @@ export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
       operationSignal.addEventListener('abort', () => onCancelled?.(), { once: true });
       // Register before async storage/permission checks so CANCEL and newer requests
       // cover the entire lifecycle, including requests that have not reached fetch.
-      const settings = await read();
+      const { settings, configRevision } = await store.read();
       context.settings = settings;
       context.configRevision = configRevision;
       const checkCancelled = () => {
@@ -213,7 +209,7 @@ export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
       if (!settings.enabled) throw Object.assign(new Error('翻译功能已关闭，请在扩展菜单中开启。'), { code: 'DISABLED' });
       if (message.configRevision && message.configRevision !== configRevision) throw Object.assign(new Error('服务配置已变化，请重试。'), { code: 'CONFIG_CHANGED' });
       const authorizeModel = async () => {
-        if (!publicStatus(settings).configured) throw Object.assign(new Error('请先配置翻译服务。'), { code: 'CONFIG' });
+        if (!publicStatus({ settings, configRevision }).configured) throw Object.assign(new Error('请先配置翻译服务。'), { code: 'CONFIG' });
         validateSettings(settings);
         await authorize(settings);
         checkCancelled();
@@ -264,7 +260,7 @@ export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
     const context = {}, started = Date.now();
     try { return await handleRequest(message, sender, callbacks, context); }
     catch (error) {
-      if (sender?.id === api.runtime.id && !callbacks.signal?.aborted && error.code !== 'CANCELLED' &&
+      if (context.consented && sender?.id === api.runtime.id && !callbacks.signal?.aborted && error.code !== 'CANCELLED' &&
           ['TRANSLATE', 'TRANSLATE_IMAGE', 'TEST', 'READ_SOURCE', 'CAPTURE_REGION'].includes(message?.type) &&
           (message.type !== 'TEST' || trusted(sender))) {
         await diagnostics.add({
@@ -307,9 +303,21 @@ export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
   }
   async function contextClicked(info, tab) {
     if (!tab?.id || !['image-translation', 'capture-translation'].includes(info.menuItemId)) return;
+    if (!await store.accepted()) {
+      await api.windows.create({ url: api.runtime.getURL('popup.html'), type: 'popup', width: 430, height: 580 });
+      return;
+    }
     const attempt = entryErrors.begin(tab.id);
     try { await browser.contextClicked(info, tab); await entryErrors.success(tab.id, attempt); }
     catch (error) { await entryErrors.report(error, info, tab, attempt); }
   }
-  return { handle, connect, captureChanged: browser.captureChanged, contextClicked, forgetTab(tabId) { for (const entry of active.values()) if (entry.tabId === tabId) entry.controller.abort(); entryErrors.forget(tabId); return browser.forgetTab(tabId); } };
+  async function forgetTab(tabId) {
+    // Cancel synchronously, before consulting storage on a navigation.
+    for (const entry of active.values()) if (entry.tabId === tabId) entry.controller.abort();
+    browser.captureChanged();
+    if (!await store.accepted().catch(() => false)) return;
+    entryErrors.forget(tabId);
+    return browser.forgetTab(tabId);
+  }
+  return { handle, connect, captureChanged: browser.captureChanged, contextClicked, forgetTab };
 }

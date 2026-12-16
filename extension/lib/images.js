@@ -6,7 +6,10 @@ const fail = (message, code = 'IMAGE_READ') => { throw Object.assign(new Transla
 export function imageOrigin(raw) {
   let url;
   try { url = new URL(raw); } catch { fail('无法读取这张图片。'); }
-  if (!['http:', 'https:'].includes(url.protocol) || url.username || url.password) fail('无法读取这张图片，请使用框选截图。');
+  const loopback = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname);
+  if ((url.protocol !== 'https:' && !(url.protocol === 'http:' && loopback)) || url.username || url.password) {
+    fail('仅支持通过 HTTPS 重新读取远程图片，请使用框选截图。');
+  }
   return `${url.protocol}//${url.hostname}/*`;
 }
 

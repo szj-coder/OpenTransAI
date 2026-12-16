@@ -1,6 +1,10 @@
-(() => {
-  if (globalThis.__openTransAILoaded) return;
-  globalThis.__openTransAILoaded = true;
+globalThis.OpenTransAIPage?.whenEnabled(() => {
+  if (globalThis.__openTransAILoaded) return globalThis.__openTransAILoaded;
+  globalThis.__openTransAILoaded = () => {
+    captureHidden = false;
+    pendingActions.clear();
+    close({ restoreFocus: false });
+  };
   const A = globalThis.OpenTransAIPage;
   if (!A?.alive()) return;
   const isTop = window === window.top;
@@ -289,7 +293,7 @@
   });
   A.listen(window, 'pagehide', () => { capture?.cancel(); close(); });
   const receive = (message, _sender, sendResponse) => {
-    if (!A.alive()) return;
+    if (!A.alive() || !A.enabled) return;
     const reply = value => { if (A.alive()) { try { sendResponse(value); } catch (error) { A.runtimeError(error); } } };
     if (message.type === 'CAPTURE_SUPPORTED') { reply({ ok: isTop && document.contentType !== 'application/pdf' }); return; }
     if (message.type === 'STATUS_CHANGED') {
@@ -346,4 +350,5 @@
     messages.addListener(receive);
     A.onInvalidated(() => messages.removeListener(receive));
   } catch (error) { A.runtimeError(error); }
-})();
+  return globalThis.__openTransAILoaded;
+});

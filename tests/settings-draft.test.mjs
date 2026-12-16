@@ -1,3 +1,4 @@
+import { installed } from './memory-storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createService } from '../extension/lib/service.js';
@@ -7,7 +8,7 @@ globalThis.crypto ||= webcrypto;
 
 const sender = { id: 'draft-test', url: 'chrome-extension://draft-test/popup.html' };
 function fixture() {
-  const local = { settings: { ...DEFAULT_SETTINGS, apiKey: 'saved-fixture-key' }, configurationRevision: 'initial' }, session = {};
+  const { local, session } = installed({ ...DEFAULT_SETTINGS, apiKey: 'saved-fixture-key' });
   let allowed = true, writesFail = false, removalsFail = false, access;
   const api = {
     runtime: { id: sender.id, getURL: path => `chrome-extension://${sender.id}/${path}` },
@@ -47,7 +48,9 @@ test('test success and denied save retain the draft, while explicit save clears 
   await h.service.handle({ type: 'SETTINGS_SAVE', settings }, sender);
   assert.equal(h.local.settings.defaultLanguage, 'pt');
   assert.equal((await h.service.handle({ type: 'SETTINGS_EDIT' }, sender)).draft, null);
-  assert.deepEqual(h.session, {});
+  assert.equal(h.session.settingsDraft, undefined);
+  assert.equal(h.session.serviceKey.apiKey, 'new-fixture-key');
+  assert.equal('apiKey' in h.local.settings, false);
   const blocked = fixture(); await saveDraft(blocked.service); blocked.deny();
   await assert.rejects(blocked.service.handle({ type: 'SETTINGS_SAVE', settings }, sender), /授权/);
   assert.deepEqual((await blocked.service.handle({ type: 'SETTINGS_EDIT' }, sender)).draft, draft);
@@ -74,7 +77,8 @@ test('draft storage failure is reported and later edits can still be saved', asy
   const h = fixture(); h.failWrites(true);
   await assert.rejects(saveDraft(h.service)); h.failWrites(false);
   await saveDraft(h.service); assert.deepEqual((await h.service.handle({ type: 'SETTINGS_EDIT' }, sender)).draft, draft);
-  assert.equal(h.local.settings.apiKey, 'saved-fixture-key');
+  assert.equal(h.session.serviceKey.apiKey, 'saved-fixture-key');
+  assert.equal('apiKey' in h.local.settings, false);
 });
 
 

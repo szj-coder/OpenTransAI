@@ -21,6 +21,16 @@ if (globalThis.chrome?.windows?.getCurrent) void chrome.windows.getCurrent().the
 }).catch(() => {});
 
 const accessToken = new URLSearchParams(location.search).get('access');
+// A settings or permission window can outlive the window where a user
+// clears their credentials. Drop the old form and any pending approval.
+chrome.storage?.onChanged?.addListener((changes, area) => {
+  if (area !== 'local' || !changes.configurationRevision || changes.settings?.newValue?.baseUrl) return;
+  if (document.getElementById('proceed')?.disabled || document.getElementById('agree')?.disabled) return;
+  if (!changes.settings && !changes.privacyConsentVersion && document.getElementById('fields')?.disabled) return;
+  const key = document.getElementById('api-key');
+  if (key) key.value = '';
+  location.reload();
+});
 if (accessToken) {
   const main = document.querySelector('main'); main.replaceChildren();
   const title = document.createElement('h1'); title.textContent = '授权图片翻译';
@@ -34,7 +44,7 @@ if (accessToken) {
     if (access.purpose === 'capture') {
       title.textContent = '授权截图翻译'; allow.textContent = '允许全站访问';
     } else allow.textContent = '允许访问此地址';
-    description.textContent = access.purpose === 'capture' ? '允许全站访问后，可以从网页浮窗直接框选截图。只有你确认的区域会发送至配置的 AI 服务。也可取消后点击扩展图标，选择“截图翻译”临时授权。' : `允许读取所选图片所在地址：${access.origins.join('、')}。只处理你明确选择的图片。`;
+    description.textContent = access.purpose === 'capture' ? '允许全站访问后，可以从网页浮窗直接框选截图。只有你确认的区域会发送至配置的 AI 服务。也可取消后点击扩展图标，选择“截图翻译”临时授权。' : `允许读取所选图片所在地址：${access.origins.join('、')}。图片来源会收到原图片地址。授权后将继续读取，并把图片发给你配置的 AI 服务识别和翻译。`;
     allow.disabled = false;
     allow.addEventListener('click', async () => {
       if (allow.disabled) return;
@@ -84,7 +94,7 @@ async function checkCapture() {
   if (!reply?.ok) return;
   captureTab = tab.id; captureReason = ''; renderCapture();
 }
-void checkCapture().catch(() => { captureReason = '当前页面不可用，请在普通网页刷新后重试'; renderCapture(); });
+
 captureButton.addEventListener('click', async () => {
   if (busy || !captureTab || !enabled) return;
   if (!configured) {
@@ -111,7 +121,7 @@ function expand(open) {
   if (!open) reveal(false);
 }
 serviceToggle.addEventListener('click', () => expand(form.hidden));
-let savedForm, configRevision, draftVersion = 0;
+let savedForm, configRevision, lastLanguage, consentVersion, draftVersion = 0;
 
 for (const [value, label] of Object.entries(LANGUAGES)) language.add(new Option(label, value));
 const protocolFor = value => ['openai', 'deepseek', 'custom'].includes(value) ? 'openai' : value;
@@ -137,6 +147,7 @@ function showService(settings) {
   serviceProvider = settings.provider;
   provider.value = protocolFor(settings.provider);
   $('base-url').value = settings.baseUrl;
+  keyAddress = settings.baseUrl;
   $('model').value = settings.model;
   $('api-key').value = settings.apiKey;
   reveal(false);
@@ -144,9 +155,18 @@ function showService(settings) {
 provider.addEventListener('change', () => {
   serviceProvider = provider.value;
 });
-function markDirty() {
-  notice(message, '');
+let keyAddress = '';
+function markDirty(event) {
   if (!savedForm || busy) return;
+  const address = $('base-url').value;
+  if (address !== keyAddress && $('api-key').value) {
+    $('api-key').value = '';
+    reveal(false);
+    notice(message, '地址已更改，请核对接收方并重新输入 Key。');
+  } else if (event.target === provider) {
+    notice(message, '切换协议会保留地址和 Key，请核对接收方。');
+  } else if (event.target !== $('base-url')) notice(message, '');
+  keyAddress = address;
   const version = ++draftVersion, dirty = isDirty();
   draftNotice(dirty ? '正在暂存…' : '');
   // Send immediately: toolbar popups can be destroyed without an unload callback.
@@ -177,12 +197,13 @@ async function act(testOnly) {
   }
   const feedback = message;
   try {
+    if (keyAddress !== $('base-url').value) { markDirty({ target: $('base-url') }); return; }
     const settings = validateSettings(readForm());
     const permission = chrome.permissions.request({ origins: [permissionOrigin(settings.baseUrl)] });
     setBusy(true);
     notice(feedback, testOnly ? '正在测试…' : '正在保存…');
     if (!await permission) throw new TranslationError(testOnly ? '未获得 API 地址访问权限，连接未测试。' : '未获得 API 地址访问权限，配置未保存。', 'PERMISSION');
-    const data = await send(testOnly ? 'TEST' : 'SETTINGS_SAVE', { settings, keepLanguage: true });
+    const data = await send(testOnly ? 'TEST' : 'SETTINGS_SAVE', { settings, keepLanguage: true, configRevision });
     if (testOnly) notice(feedback, `连接成功 · ${(data.elapsedMs / 1000).toFixed(1)} 秒`, 'success');
     else {
       notice(message, '配置已保存。', 'success');
@@ -196,14 +217,29 @@ async function act(testOnly) {
 form.addEventListener('submit', event => { event.preventDefault(); void act(false); });
 $('test').addEventListener('click', () => void act(true));
 
-showService({ ...DEFAULT_SETTINGS, baseUrl: '' });
-language.value = DEFAULT_SETTINGS.defaultLanguage;
-try {
+const controls = $('controls'), consent = $('consent'), confirmAction = $('confirm-action');
+const diagnosticLink = document.querySelector('.diagnostics-link');
+const toggle = $('enabled');
+async function loadSettings() {
+  setBusy(true);
+  ++draftVersion;
+  savedForm = null;
+  draftNotice('');
+  showService({ ...DEFAULT_SETTINGS, baseUrl: '', model: '' });
   const edit = await send('SETTINGS_EDIT');
-  const { settings, draft } = edit; configRevision = edit.configRevision;
-  showService({ ...settings, baseUrl: settings.apiKey ? settings.baseUrl : '' });
-  enabled = settings.enabled;
-  language.value = settings.defaultLanguage;
+  consent.hidden = !edit.consentRequired;
+  controls.hidden = toggle.hidden = Boolean(edit.consentRequired);
+  diagnosticLink.hidden = false;
+  if (edit.consentRequired) {
+    consentVersion = edit.version;
+    $('legacy').hidden = $('clear-legacy').hidden = !edit.hasLegacyKey;
+    return;
+  }
+  const { settings, draft } = edit;
+  configRevision = edit.configRevision;
+  showService(settings);
+  enabled = toggle.checked = settings.enabled;
+  lastLanguage = language.value = settings.defaultLanguage;
   savedForm = readDraft();
   configured = Boolean(settings.apiKey && settings.model && settings.baseUrl);
   if (draft) {
@@ -211,12 +247,53 @@ try {
     if (isDirty()) draftNotice('未保存 · 已恢复草稿');
   }
   expand(!configured || isDirty());
-  if (edit.draftUnavailable) notice(message, '暂时无法恢复或保留草稿，请保存配置后再关闭。', 'error');
-  $('enabled').checked = enabled;
+  await checkCapture().catch(() => { captureReason = '当前页面不可用，请在普通网页刷新后重试'; });
   setBusy(false);
-} catch (error) { notice(message, normalizeError(error).message, 'error'); }
+}
+$('decline').addEventListener('click', () => window.close());
+$('agree').addEventListener('click', async () => {
+  $('agree').disabled = true;
+  try {
+    await send('PRIVACY_ACCEPT', { version: consentVersion });
+    notice(message, '');
+    await loadSettings();
+  } catch (error) { notice(message, normalizeError(error).message, 'error'); }
+  finally { $('agree').disabled = false; }
+});
 
-let lastLanguage = language.value;
+let pendingAction;
+for (const id of ['clear-service', 'clear-legacy', 'revoke']) {
+  $(id).addEventListener('click', () => {
+    pendingAction = id;
+    const revoke = id === 'revoke';
+    $('confirm-text').textContent = (revoke ? '撤回同意会停止网页翻译，并清除' : '确认清除') +
+      '服务地址、模型、Key 和草稿？诊断日志与 Chrome 网站权限需单独清理，已发送的内容无法撤回。';
+    $('proceed').textContent = revoke ? '确认撤回并清除' : '确认清除';
+    controls.hidden = consent.hidden = toggle.hidden = diagnosticLink.hidden = true;
+    confirmAction.hidden = false;
+    $('cancel-action').focus();
+  });
+}
+$('cancel-action').addEventListener('click', () => {
+  confirmAction.hidden = true;
+  controls.hidden = toggle.hidden = pendingAction === 'clear-legacy';
+  diagnosticLink.hidden = false;
+  consent.hidden = !controls.hidden;
+  $(pendingAction).focus();
+});
+$('proceed').addEventListener('click', async () => {
+  $('proceed').disabled = $('cancel-action').disabled = true;
+  try {
+    await send(pendingAction === 'revoke' ? 'PRIVACY_REVOKE' : 'SETTINGS_CLEAR');
+    confirmAction.hidden = true;
+    await loadSettings();
+    notice(message, pendingAction === 'revoke' ? '已撤回同意并清除服务配置。' : '已清除服务配置和草稿。', 'success');
+  } catch (error) { notice(message, normalizeError(error).message, 'error'); }
+  finally { $('proceed').disabled = $('cancel-action').disabled = false; }
+});
+try { await loadSettings(); }
+catch (error) { notice(message, normalizeError(error).message, 'error'); }
+
 language.addEventListener('change', async () => {
   if (busy) return;
   setBusy(true);
@@ -231,7 +308,6 @@ language.addEventListener('change', async () => {
 });
 
 $('enabled').addEventListener('change', async () => {
-  const toggle = $('enabled');
   if (busy) return;
   setBusy(true);
   try {

@@ -10,7 +10,7 @@ const tab = { id: 7, windowId: 1, active: true, url: 'https://page.example/priva
 const viewer = { id: 'test', url: 'chrome-extension://test/diagnostics.html' };
 const popup = { id: 'test', url: 'chrome-extension://test/popup.html?entryError=7' };
 function fixture({ send = missing, inject, enabled = true, getTab, popupFails = false, storageFails = false } = {}) {
-  const values = { settings: { enabled } }, session = {}, messages = [], injections = [], windows = [], popups = [], badges = [];
+  const values = { privacyConsentVersion: 1, settings: { enabled } }, session = {}, messages = [], injections = [], windows = [], popups = [], badges = [];
   let requests = 0;
   const storage = data => ({ setAccessLevel: async () => {}, get: async () => structuredClone(data), set: async value => { if (storageFails) throw Error('disk'); Object.assign(data, structuredClone(value)); }, remove: async key => { delete data[key]; } });
   const api = {

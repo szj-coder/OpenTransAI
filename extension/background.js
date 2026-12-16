@@ -11,7 +11,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
   service.handle(message, sender).then(
     data => sendResponse({ ok: true, data }),
-    error => sendResponse({ ok: false, ...errorResponse(error, /^SETTINGS_|^SET_ENABLED$|^SET_DEFAULT_LANGUAGE$|^DIAGNOSTICS_/.test(message?.type || '') ? 'STORAGE' : 'SERVICE') }),
+    error => sendResponse({ ok: false, ...errorResponse(error, /^SETTINGS_|^PRIVACY_|^SET_ENABLED$|^SET_DEFAULT_LANGUAGE$|^DIAGNOSTICS_/.test(message?.type || '') ? 'STORAGE' : 'SERVICE') }),
   );
   return true;
 });

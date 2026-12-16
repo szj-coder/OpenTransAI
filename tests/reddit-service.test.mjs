@@ -1,3 +1,4 @@
+import { installed } from './memory-storage.js';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createService } from '../extension/lib/service.js';
@@ -8,10 +9,10 @@ const sender = { id: 'extension', tab: { id: 7 }, frameId: 0, url: 'https://www.
 const trusted = { id: 'extension', url: 'chrome-extension://extension/popup.html' };
 const request = (taskId, requestId = taskId) => ({ type: 'TRANSLATE', scope: 'reddit-post', taskId, requestId, text: 'Hello' });
 function fixture() {
-  let settings = { ...DEFAULT_SETTINGS, apiKey: 'fixture-key' }, revision = 'initial';
+  const { storage } = installed({ ...DEFAULT_SETTINGS, apiKey: 'fixture-key' });
   const calls = [], notifications = [], tabs = [7, 8].map(id => ({ id }));
   const api = { runtime: { id: 'extension', getURL: p => 'chrome-extension://extension/' + p },
-    storage: { local: { setAccessLevel: async () => {}, get: async () => ({ settings, configurationRevision: revision }), set: async value => { settings = value.settings; revision = value.configurationRevision; } } },
+    storage,
     permissions: { contains: async () => true }, tabs: { query: async () => tabs, sendMessage: async (...args) => notifications.push(args) },
   };
   const service = createService(api, { fetchImpl: async (_url, init) => new Promise((resolve, reject) => {
