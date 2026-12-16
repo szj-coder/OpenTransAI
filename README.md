@@ -4,7 +4,7 @@
 
 <h1 align="center">OpenTransAI</h1>
 
-<p align="center">轻量的 Chrome AI 翻译扩展 · 划词翻译 · 图片与截图翻译 · X / Reddit 原位翻译</p>
+<p align="center">划词翻译 · 图片与截图翻译 · X / Reddit 原位翻译 · 本地简繁转换</p>
 
 <p align="center">
   <a href="#快速开始"><img src="https://img.shields.io/badge/Chrome-123%2B-4285F4?style=flat-square&amp;logo=googlechrome&amp;logoColor=white" alt="Chrome 123+"></a>
@@ -15,76 +15,123 @@
   <a href="https://github.com/szj-coder/OpenTransAI/issues"><img src="https://img.shields.io/github/issues/szj-coder/OpenTransAI?style=flat-square" alt="GitHub Issues"></a>
 </p>
 
-使用你自己的 AI 服务、模型和 API Key，无需注册项目账号或部署后端。翻译请求由扩展直接发送到你配置的 AI 服务，不经过项目方服务器。
+OpenTransAI 是一款 Chrome 翻译扩展。选中文字、右键图片或框选网页区域，就能在浮窗中对照阅读原文和译文。在 X 和 Reddit 上，还可以直接在帖子里切换原文和译文。
 
-## 功能
-
-- **划词翻译**：选中文字后点击翻译，自动识别语言，在当前页面查看流式译文。
-- **原位翻译**：在 X / Twitter 帖子及 Reddit 标题、正文和评论旁点击“AI 翻译”，支持随时恢复原文。
-- **图片与截图**：右键图片选择翻译，或右键工具栏扩展图标选择“框选截图翻译”；图片识别需要视觉模型。
-- **阅读浮窗**：支持切换目标语言、复制、重译、固定浮窗，以及浅色与深色样式。
+使用你自己的模型和 API Key，浏览器直接向你配置的云端或本机 AI 服务发送请求。无需注册 OpenTransAI 账号或部署项目后端。
 
 <p align="center">
-  <img src="docs/images/translation-example.jpg" alt="OpenTransAI 划词翻译示例，译文为演示数据" width="960">
+  <img src="docs/images/translation-example.jpg" alt="选中英文段落后，OpenTransAI 在下方浮窗中显示简体中文译文" width="840">
+  <br>
+  <sub>划词翻译示例，译文为模拟数据</sub>
 </p>
 
 ## 快速开始
 
-需要 **Chrome 123+**。加载源码无需 Node.js 或安装依赖。
+需要 **Chrome 123+**。下载并解压[仓库源码](https://github.com/szj-coder/OpenTransAI)，或克隆到本地。加载扩展无需安装 Node.js。
 
-1. 下载并解压本仓库，或克隆到本地。
-2. 打开 `chrome://extensions`，开启 **开发者模式**，点击 **加载已解压的扩展程序**，选择仓库中的 **`extension` 文件夹**。
-3. 点击工具栏中的 OpenTransAI 图标，填写 **协议、API 地址、模型、API Key 和默认语言**，保存配置并允许访问对应服务地址。可先用 **测试连接** 检查配置，测试成功后仍需保存。
-4. 刷新网页，即可使用划词、图片或原位翻译。
+1. 打开 `chrome://extensions`，开启 **开发者模式**，点击 **加载已解压的扩展程序**。选择源码中的 **`extension/`** 目录。如果用的是打包好的 `OpenTransAI.zip`，请选择解压后的 **`OpenTransAI/`** 目录。
+2. 点击工具栏中的 OpenTransAI 图标。首次打开时，**AI 服务** 会自动展开。按[服务配置表](#配置-ai-服务)选择协议，填写 API 地址、模型 ID 和 API Key。
+3. 点击 **保存**，按提示允许访问服务地址。也可以先点 **测试连接** 并授权，测试成功后仍需保存。
+4. 刷新已打开的普通网页，选中一句英文，点击选区旁的翻译图标。使用默认设置时，浮窗会逐步显示简体中文译文。
 
-更新扩展文件后，请重新加载扩展并刷新网页。Chrome 内部页面、扩展商店和浏览器内置 PDF 阅读器不支持。
+<details>
+<summary>查看首次打开时的设置界面</summary>
+
+<img src="docs/images/settings.jpg" alt="工具栏设置面板，显示截图翻译、默认语言和展开的 AI 服务表单" width="400">
+
+</details>
+
+**只需简繁转换时，可以跳过服务配置。** 选中文字并点击翻译图标。扩展识别出中文后，点浮窗里的 **简** 或 **繁** 即可在本机转换。
+
+## 功能
+
+| 想翻译的内容 | 操作 |
+| --- | --- |
+| 网页文字 | 用鼠标或键盘选中文字，点击翻译图标。可展开原文、固定浮窗、复制译文或重译。浮窗支持浅色和深色显示。 |
+| 图片中的文字 | 右键图片，选择 **OpenTransAI · 翻译图片**。浮窗显示识别出的原文和译文，网页上的图片保持原样。 |
+| 无法选中的内容 | 点击工具栏中的 OpenTransAI → **截图翻译**，或右键扩展图标选择 **框选截图翻译**。适合画布、背景图和局部截图。 |
+| X / Twitter 帖子 | 帖子和引用帖可分别点击 **AI 翻译**。点击 **显示原文** 可随时切回原文。 |
+| Reddit 帖子和评论 | 标题、正文和评论可分别点击 **AI 翻译**。图文混排时保留原图和图片链接，图中文字可另用右键翻译。 |
+| 驼峰命名 | 单独选中 `getUserName` 或 `GetUserName` 可按单词含义翻译。若英文译文是短语，悬停在 `aB` 上可预览小驼峰，点击即可把 `User ID` 复制为 `userId`。双页图标可原样复制译文。 |
+
+**框选截图后**，拖动选区可移动位置，拖动边角可调整大小。用方向键微调，按住 <kbd>Shift</kbd> 时每次移动 10 像素。按 <kbd>Enter</kbd> 翻译，按 <kbd>Esc</kbd> 取消。译完后可在浮窗中点击 **重新截图**。
+
+### 翻译方向与简繁转换
+
+**默认语言** 有 16 个选项，初始为简体中文。原文与默认语言相同时自动译为英语，否则译为默认语言。简繁中文视为同一种语言。例如，默认语言为简体中文时，选中繁体中文也会先译为英语。
+
+浮窗中切换目标语言只影响当前任务。新译文出现前取消切换，可恢复上次结果。中文原文改选 **简体中文** 或 **繁體中文** 时，扩展在本机转换。已配置服务时，首次自动翻译仍会请求模型。图片和截图需先由视觉模型识别，切换语言时会复用已识别的文字。
 
 ## 配置 AI 服务
 
-| 协议 | 示例基础地址 |
+按服务名称选择同名协议。**DeepSeek 和其他兼容 Chat Completions 的服务请选择 OpenAI**。切换协议会保留原输入，请同时核对地址、模型和 Key。
+
+| 服务 | API 基础地址示例 |
 | --- | --- |
-| OpenAI 兼容（含 DeepSeek、自定义服务） | `https://api.openai.com/v1` 或 `https://api.deepseek.com/v1` |
-| Anthropic | `https://api.anthropic.com/v1` |
-| Google Gemini | `https://generativelanguage.googleapis.com/v1beta` |
+| OpenAI | <code>https://<wbr>api.openai.com/v1</code> |
+| DeepSeek | <code>https://<wbr>api.deepseek.com/v1</code> |
+| Anthropic | <code>https://<wbr>api.anthropic.com/v1</code> |
+| Google Gemini | <code>https://<wbr>generativelanguage.<wbr>googleapis.com/v1beta</code> |
+| 本机兼容服务 | <code>http://<wbr>127.0.0.1:端口/v1</code> |
 
-填写服务商实际可用的 **Model ID**。接口需支持 JSON 输出，流式显示需支持 SSE；图片翻译还需模型支持视觉输入，文字连接测试通过不代表支持图片。
+- 填写基础地址即可，扩展会补全请求路径。远程地址须使用 HTTPS。本机服务请将示例中的 `端口` 换成实际端口号，也需填写 API Key。
+- 文字翻译需要模型按要求输出 JSON，流式显示需要接口支持 SSE。**测试连接** 只用 `Hello, world!` 测试文字翻译。翻译图片和截图时，扩展用同一个模型识别文字并翻译，请选择支持视觉输入的模型。
+- **启用翻译** 和 **默认语言** 修改后立即生效。AI 服务表单需单独保存，未保存的内容会在本次浏览器会话中暂存。重新打开可继续填写或点击 **放弃修改**。
 
-默认目标语言为简体中文，支持 16 种目标语言。原文与默认语言不同时译为默认语言，相同时译为英语；也可在浮窗中手动切换目标语言。
+## 常见问题
 
-本机 OpenAI 兼容服务可填写 `http://127.0.0.1:端口/v1`，远程地址须使用 HTTPS。扩展不内置模型，是否完全在本机处理取决于你配置的服务。
+- **更新后看不到翻译入口？** 确认更新的是 Chrome 实际加载的目录，在 `chrome://extensions` 重新加载扩展，再刷新目标网页。检查工具栏的 **启用翻译** 开关。Chrome 内部页面、扩展商店和内置 PDF 阅读器不支持翻译。
+- **图片无法读取？** 跨域图片可能需要单独授权访问图片来源。也可从工具栏启动 **截图翻译**，只框选需要的部分。如果从浮窗截图时提示允许全站访问，可取消并改用工具栏的临时授权。
+- **原文太长？** 单次划词、帖子文本块和图片识别原文上限均为 12,000 个字符。长文可分段选取。
+- **翻译中断？** 浮窗和帖子都会保留已收到的片段，标记为 **译文未完成**。可按提示重试或检查设置。X 和 Reddit 上也可以点击 **显示原文** 切回。
+- **如何排查请求失败？** 点击设置页右上角的 **诊断日志** 图标，查看失败阶段、模型和 HTTP 状态等信息。可复制单条或全部日志，也可清空记录。
 
 ## 隐私
 
-- **按需发送**：主动触发翻译后才发送所选文字、图片或确认后的截图选区，不上传整页或浏览历史。
-- **本地配置**：设置与 API Key 保存在当前浏览器的 `chrome.storage.local`，仅扩展可信页面可访问，不做云同步。
-- **无项目中转**：无项目账号、广告、遥测或持久化翻译历史；使用云端 AI 时，内容会发送至对应服务商。
+只有主动翻译时，扩展才会把所选文字、帖子内容或图片发送到你配置的 AI 服务。截图在本机裁剪，只发送确认的选区。扩展不上传整页或浏览历史，不持久保存翻译历史，无广告和遥测。
 
-本地存储不是加密密钥链，请勿将真实 API Key 提交到仓库。请求失败时，可从设置页右上角打开 **诊断日志**；日志仅本地保存，不记录 Key、原文、译文或图片。
+- 已保存的设置和 API Key 存放在当前浏览器的 `chrome.storage.local`，服务草稿暂存在 `chrome.storage.session`。两者均仅限扩展可信上下文访问。本地存储不提供密钥链级别的加密保护，请勿将真实 Key 提交到仓库。
+- 诊断日志仅保存在本机，可查看最近 7 天内最多 100 条错误。日志不记录 API Key、原文、译文或图片。
 
-活动图片句柄及授权域名会在受限的 `chrome.storage.session` 中暂存，用于后台停止后的恢复；不保存完整来源 URL、图片、原文或译文。授权请求五分钟过期，导航和关闭时清理；浏览器退出或扩展重载、更新、停用后会话存储清空。模型请求不自动重放，旧截图要求重新框选。
+<details>
+<summary>图片授权与后台恢复</summary>
+
+为在扩展后台重启后恢复图片读取，扩展会在会话存储中暂存图片标识和授权域名，不保存完整图片来源地址、图片、原文或译文。待处理的授权请求五分钟后过期，网页跳转或标签页关闭时清理。浏览器退出，或扩展重新加载、更新、停用后，会话存储清空。模型请求不会自动重发，旧截图需重新框选。
+
+</details>
 
 ## 开发
 
-原生 HTML、CSS 和 JavaScript，采用 Manifest V3，无第三方运行依赖。开发需要 **Node.js 22+**（`.nvmrc` 默认 24）；打包另需系统 `zip` 和 `unzip`。浏览器验收先运行 `npm ci` 和 `npx --no-install playwright install chromium`。Playwright 仅为开发依赖，不进入扩展包。
+扩展采用 Manifest V3 和原生 HTML、CSS、JavaScript，随包提供 `opencc-js` 和简繁转换词典。开发需要 **Node.js 22+**（`.nvmrc` 默认 24），打包另需系统 `zip` 和 `unzip`。
 
 ```sh
-npm test         # 单元测试
-npm run check    # 清单、语法、CSP 与资源检查
-npm run preview  # 交互预览：http://127.0.0.1:4173/
-npm run package  # 快速检查、打包并逐文件核对产物
-npm run test:browser   # 模拟页面自动回归
-npm run test:extension # 独立 Chromium 中的真实 MV3 验收
-npm run verify        # 完整验收；通过后更新 dist
+npm test          # 单元测试
+npm run check     # 清单、语法、CSP 与资源检查
+npm run preview   # 本地预览 http://127.0.0.1:4173/，使用模拟响应，请勿填写真实 Key
+npm run package   # 检查并生成 dist/OpenTransAI/ 和 dist/OpenTransAI.zip
 ```
 
-打包先在临时目录核对版本、文件清单、ZIP 完整性与 SHA-256，通过后替换 dist；失败保留上一份产物。`BUILD_INFO.json` 记录版本、提交、dirty 状态及源码摘要，ZIP 摘要见 `dist/OpenTransAI.zip.sha256`。快速打包不代表浏览器验收通过；完整记录见 `test-results/verification.json`。验收期间源码变化会使整轮失败。
+<details>
+<summary>浏览器测试、完整验收与打包校验</summary>
 
-GitHub Actions 在 PR、main 推送及手动触发时，以 Node 24 执行完整验收，保留七天测试结果及失败截图、trace，不自动发布。自动验收只使用独立测试 profile 和本地模拟服务；原生权限弹窗、工具栏右键菜单、activeTab 操作及 Chrome 123 实机兼容性见[验收清单](docs/optimization-verification.md)。
+Playwright 仅用于开发验证。浏览器测试使用独立的 Chromium 配置和本地模拟服务。
 
-预览使用模拟 AI 响应，请勿填写真实 Key。使用打包产物时，解压 ZIP 后加载其中的 `OpenTransAI` 文件夹。
+```sh
+npm ci
+npx --no-install playwright install chromium
+npm run test:browser     # 模拟页面回归
+npm run test:extension   # 加载真实 MV3 扩展
+npm run verify           # 完整验收，通过后更新 dist
+```
 
-更多说明：[图片交互规范](docs/image-translation-interaction-spec.md) · [图片翻译验收](docs/image-translation-verification.md) · [历史验证记录](docs/verification.md)。
+打包先在临时目录核对版本、文件清单、ZIP 完整性与 SHA-256，通过后替换 `dist/`。失败时保留上一份产物。`BUILD_INFO.json` 记录版本、提交、工作区是否有未提交改动及源码摘要。ZIP 摘要见 `dist/OpenTransAI.zip.sha256`。
+
+`npm run package` 不执行浏览器验收。完整验收期间源码变化会使整轮失败，成功记录见 `test-results/verification.json`。[GitHub Actions](.github/workflows/verify.yml) 在 PR、推送到 main 和手动触发时使用 Node.js 24 完整验收，测试结果及失败截图、trace 保留七天，不自动发布。
+
+</details>
+
+[设计说明](docs/design.md) · [图片交互规范](docs/image-translation-interaction-spec.md) · [图片翻译验收](docs/image-translation-verification.md) · [浏览器验收清单](docs/optimization-verification.md) · [历史验证记录](docs/verification.md)
 
 ## 许可与商业授权
 
-采用 **[PolyForm Noncommercial 1.0.0](https://polyformproject.org/licenses/noncommercial/1.0.0)**。协议未许可的商业用途须另行取得书面授权，可通过 [Issues](https://github.com/szj-coder/OpenTransAI/issues) 咨询；具体权利与义务以协议原文为准。
+项目采用 [PolyForm Noncommercial 1.0.0](LICENSE)。协议未许可的商业用途须另行取得书面授权，可通过 [Issues](https://github.com/szj-coder/OpenTransAI/issues) 咨询。第三方组件与词典的许可说明见 [NOTICE](NOTICE)。
