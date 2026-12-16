@@ -46,7 +46,7 @@ document.getElementById('run').onclick = async () => {
   document.getElementById('run').disabled = true;
   const output = document.getElementById('results');
   try {
-    select(); await delay(30);
+    select(); await delay(230);
     if (mode === 'active-capture' || mode === 'visible-entry') {
       assert(root('opentransai-entry')?.host.hidden === false, '正常划词按钮未显示');
       assert(!root('opentransai-root')?.host.isConnected, '仅划词就弹出浮窗');

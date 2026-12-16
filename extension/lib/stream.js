@@ -1,6 +1,5 @@
-export class TranslationError extends Error {
-  constructor(message, code = 'FORMAT') { super(message); this.name = 'TranslationError'; this.code = code; }
-}
+import { TranslationError } from './errors.js';
+export { TranslationError } from './errors.js';
 const fail = (message, code = 'FORMAT') => { throw new TranslationError(message, code); };
 
 // SSE records can cross TCP chunks, UTF-8 characters and CRLF boundaries.
@@ -22,7 +21,7 @@ export async function readEvents(body, receive, signal, activity) {
       const { done, value } = await reader.read();
       if (signal.aborted) throw signal.reason;
       if (value) total += value.length;
-      if (total > 8_000_000) fail('AI 返回内容过长，请缩小选区。');
+      if (total > 8_000_000) fail('AI 返回内容过长，请缩小选区。', 'LIMIT');
       buffer += decoder.decode(value, { stream: !done });
       let match;
       while ((match = /\r\n|\r|\n/.exec(buffer))) {
@@ -100,14 +99,14 @@ export async function streamResponse(response, provider, { signal, activity, pro
     if (data.error || data.type === 'error') fail('AI 服务在生成过程中返回错误，请稍后重试。', 'SERVICE');
     let delta = '';
     if (provider === 'anthropic') {
-      if (data.delta?.stop_reason === 'max_tokens') fail('译文被模型截断，请缩小选区后重试。');
+      if (data.delta?.stop_reason === 'max_tokens') fail('译文被模型截断，请缩小选区后重试。', 'LIMIT');
       if (data.delta?.stop_reason && !['end_turn', 'stop_sequence'].includes(data.delta.stop_reason)) fail('AI 未能完成翻译，请更换模型或重试。');
       if (data.type === 'content_block_start' && data.content_block?.type === 'text') delta = data.content_block.text ?? '';
       if (data.type === 'content_block_delta' && data.delta?.type === 'text_delta') delta = data.delta.text;
       if (data.type === 'message_stop') { finished = true; return true; }
     } else if (provider === 'gemini') {
       const candidate = data.candidates?.[0];
-      if (candidate?.finishReason === 'MAX_TOKENS') fail('译文被模型截断，请缩小选区后重试。');
+      if (candidate?.finishReason === 'MAX_TOKENS') fail('译文被模型截断，请缩小选区后重试。', 'LIMIT');
       if (data.promptFeedback?.blockReason || (candidate?.finishReason && candidate.finishReason !== 'STOP')) fail('AI 未能翻译这段内容，请调整选区或更换模型。');
       if (candidate?.finishReason === 'STOP') finished = true;
       const parts = candidate?.content?.parts?.filter(part => !part?.thought && part?.text !== undefined);
@@ -115,7 +114,7 @@ export async function streamResponse(response, provider, { signal, activity, pro
       delta = parts?.map(part => part.text).join('') ?? '';
     } else {
       const choice = data.choices?.[0];
-      if (choice?.finish_reason === 'length') fail('译文被模型截断，请缩小选区后重试。');
+      if (choice?.finish_reason === 'length') fail('译文被模型截断，请缩小选区后重试。', 'LIMIT');
       if (choice?.finish_reason && choice.finish_reason !== 'stop') fail('AI 未能完成翻译，请更换模型或重试。');
       delta = choice?.delta?.content ?? '';
     }
@@ -123,7 +122,7 @@ export async function streamResponse(response, provider, { signal, activity, pro
     if (delta) {
       if (delta.trim()) { activity?.(); phase('translating'); }
       raw += delta;
-      if (raw.length > 700000) fail('AI 返回内容过长，请缩小选区。');
+      if (raw.length > 700000) fail('AI 返回内容过长，请缩小选区。', 'LIMIT');
       progress(raw, delta);
     }
     return false;

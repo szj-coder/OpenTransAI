@@ -20,9 +20,45 @@ export function createInlineProgressDemo() {
   };
 }
 
+// The initial scan and IntersectionObserver callback may span several frames.
+export async function waitForInlineEntries(nodes, selector) {
+  const deadline = performance.now() + 2000;
+  while (nodes.some(node => !node.querySelector(selector)?.shadowRoot?.querySelector('button'))) {
+    if (performance.now() >= deadline) throw Error('等待翻译入口超时 ' + selector);
+    await new Promise(resolve => setTimeout(resolve, 16));
+  }
+}
+
 export function registerInlineProgressTests({ test, reset, makePost, sourceOf, entryOf, buttonOf, resultOf, ports, messages, notify, delay, check, posts }) {
   const start = async () => { const [post] = await reset(); const source = sourceOf(post); buttonOf(source).click(); await delay(40); return { post, source, port: ports[0] }; };
   const progress = (port, translation) => port.receive({ type: 'PROGRESS', requestId: port.request.requestId, data: { translation } });
+  test('含扩展汉字的 12000 字原文和 10 万字译文可完整显示并恢复', async () => {
+    const input = '𠀀'.repeat(11_999) + '😀', output = '译𠀀'.repeat(50_000);
+    const post = makePost(), source = sourceOf(post);
+    source.textContent = input;
+    await reset([post]); buttonOf(source).click(); await delay(40);
+    check(ports.length === 1 && ports[0].request.text === input, '上限内的原文被拦截或截断');
+    progress(ports[0], output);
+    check(resultOf(source)?.textContent === output && source.hidden, '上限内的流式译文未展示');
+    ports[0].done(output); await delay(30);
+    check(resultOf(source)?.textContent === output && buttonOf(source).textContent === '显示原文' &&
+      !entryOf(source).shadowRoot.querySelector('[role="status"]').textContent, '上限内的最终译文被拒绝');
+    buttonOf(source).click();
+    check(!source.hidden && source.textContent === input, '原文恢复不完整');
+  });
+  test('含扩展汉字的 12001 字原文在页面拦截，不发起翻译', async () => {
+    const post = makePost(), source = sourceOf(post);
+    source.textContent = '𠀀'.repeat(12_000) + 'a';
+    await reset([post]); buttonOf(source).click(); await delay(40);
+    check(!ports.length && !source.hidden && !resultOf(source), '超长内容发送给了后台或隐藏了原文');
+    check(entryOf(source).shadowRoot.querySelector('[role="status"]').textContent.includes('内容过长'), '未提示内容过长');
+  });
+  test('超出 10 万字的快照和最终译文不覆盖有效片段', async () => {
+    const { source, port } = await start(), oversized = '𠀀'.repeat(100_000) + '😀';
+    progress(port, '可读片段'); progress(port, oversized); port.done(oversized); await delay(130);
+    check(resultOf(source)?.textContent === '可读片段', '超限内容覆盖了有效片段');
+    check(entryOf(source).shadowRoot.querySelector('[role="status"]').textContent.includes('内容过长'), '未说明译文过长');
+  });
   test('渐进：等待首段可取消，请求取消后不接受迟到进度或完成结果', async () => {
     const { source, port } = await start();
     check(!source.hidden && buttonOf(source).textContent === '取消翻译' && !buttonOf(source).disabled, '等待阶段没有取消入口');
@@ -63,8 +99,16 @@ export function registerInlineProgressTests({ test, reset, makePost, sourceOf, e
     check(retry && !buttonOf(source).disabled, '部分失败缺少恢复或重试入口');
     buttonOf(source).click(); buttonOf(source).click(); await delay(40); check(ports.length === 2, '失败片段被缓存');
   });
+  for (const partial of [false, true]) test(`配置错误只提供有效操作（已有片段 ${partial}）`, async () => {
+    const { source, port } = await start();
+    if (partial) progress(port, '已有译文');
+    port.fail('CONFIG'); await delay(30);
+    const visible = [...entryOf(source).shadowRoot.querySelectorAll('button')].filter(b => !b.hidden).map(b => b.textContent);
+    check(visible.join() === (partial ? '显示原文,打开设置' : '打开设置'), '配置失败仍提供无效重试或丢失恢复入口');
+    if (partial) { buttonOf(source).click(); check(!source.hidden, '未恢复原文'); }
+  });
   test('渐进：重试先清除旧片段并保留原文，新旧任务不会混合', async () => {
-    const { source, port } = await start(); progress(port, '旧片段'); port.fail('CONFIG'); await delay(30);
+    const { source, port } = await start(); progress(port, '旧片段'); port.fail('SERVICE'); await delay(30);
     const retry = [...entryOf(source).shadowRoot.querySelectorAll('button')].find(node => node.textContent === '重试翻译' && !node.hidden); retry.focus({ preventScroll: true }); retry.click();
     check(!source.hidden && !resultOf(source), '重试没有清理旧片段'); await delay(40); const next = ports[1];
     check(entryOf(source).shadowRoot.activeElement === buttonOf(source), '键盘重试后焦点落到了被隐藏的按钮');

@@ -1,5 +1,6 @@
 import { LANGUAGES, DEFAULT_SETTINGS, validateSettings, permissionOrigin } from './lib/core.js';
-import { send, notice } from './lib/client.js';
+import { send, notice, normalizeError } from './lib/client.js';
+import { TranslationError } from './lib/errors.js';
 import { showEntryDialog } from './lib/entry-dialog.js';
 
 // Toolbar popups size themselves. Resize only an independent extension window,
@@ -30,15 +31,18 @@ if (accessToken) {
   deny.addEventListener('click', async () => { await send('ACCESS_RESULT', { token: accessToken, granted: false }).catch(() => {}); window.close(); });
   try {
     const access = await send('ACCESS_GET', { token: accessToken });
-    description.textContent = access.purpose === 'capture' ? '允许全站访问后，可以从网页浮窗直接框选截图。只有你确认的区域会发送至配置的 AI 服务。也可取消并从右键菜单使用临时授权。' : `允许读取所选图片所在地址：${access.origins.join('、')}。只处理你明确选择的图片。`;
+    if (access.purpose === 'capture') {
+      title.textContent = '授权截图翻译'; allow.textContent = '允许全站访问';
+    } else allow.textContent = '允许访问此地址';
+    description.textContent = access.purpose === 'capture' ? '允许全站访问后，可以从网页浮窗直接框选截图。只有你确认的区域会发送至配置的 AI 服务。也可取消后点击扩展图标，选择“截图翻译”临时授权。' : `允许读取所选图片所在地址：${access.origins.join('、')}。只处理你明确选择的图片。`;
     allow.disabled = false;
     allow.addEventListener('click', async () => {
-      const request = chrome.permissions.request({ origins: access.origins });
+      if (allow.disabled) return;
       allow.disabled = true;
-      try { const granted = await request; await send('ACCESS_RESULT', { token: accessToken, granted }); window.close(); }
-      catch (error) { result.textContent = error.message; allow.disabled = false; }
+      try { const granted = await chrome.permissions.request({ origins: access.origins }); await send('ACCESS_RESULT', { token: accessToken, granted }); window.close(); }
+      catch (error) { result.textContent = normalizeError(error).message; allow.disabled = false; }
     });
-  } catch (error) { result.textContent = error.message; }
+  } catch (error) { result.textContent = normalizeError(error).message; }
 } else if (new URLSearchParams(location.search).has('entryError')) {
   const tabId = Number(new URLSearchParams(location.search).get('entryError'));
   let error;
@@ -62,7 +66,51 @@ document.querySelector('.diagnostics-link').addEventListener('click', event => {
 });
 let serviceProvider = 'openai';
 let enabled = true;
-let busy = false;
+let busy = true, configured = false, captureTab, captureReason = '当前页面不支持截图';
+const captureButton = $('capture'), serviceToggle = $('service-toggle');
+function renderCapture() {
+  const reason = !enabled ? '请先开启翻译' : captureReason;
+  captureButton.disabled = busy || Boolean(reason);
+  captureButton.title = reason || '框选当前网页';
+  captureButton.setAttribute('aria-description', captureButton.title);
+}
+async function checkCapture() {
+  // Only an action popup has an originating active tab. A settings window is itself a tab.
+  if (await chrome.tabs.getCurrent()) return;
+  captureButton.hidden = false;
+  const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
+  if (!tab?.id || !/^https?:/.test(tab.url || '')) return;
+  const reply = await chrome.tabs.sendMessage(tab.id, { type: 'CAPTURE_SUPPORTED' }, { frameId: 0 });
+  if (!reply?.ok) return;
+  captureTab = tab.id; captureReason = ''; renderCapture();
+}
+void checkCapture().catch(() => { captureReason = '当前页面不可用，请在普通网页刷新后重试'; renderCapture(); });
+captureButton.addEventListener('click', async () => {
+  if (busy || !captureTab || !enabled) return;
+  if (!configured) {
+    expand(true); notice(message, '请先保存 AI 服务配置。'); form.querySelector('input:invalid')?.focus(); return;
+  }
+  setBusy(true);
+  try {
+    await send('START_CAPTURE', { tabId: captureTab });
+    window.close();
+  } catch (error) { notice(message, normalizeError(error).message, 'error'); }
+  finally { setBusy(false); }
+});
+function reveal(show) {
+  $('api-key').type = show ? 'text' : 'password';
+  const button = $('reveal');
+  button.title = show ? '隐藏 API Key' : '显示 API Key';
+  button.setAttribute('aria-label', button.title);
+  button.setAttribute('aria-pressed', String(show));
+}
+function expand(open) {
+  form.hidden = !open;
+  serviceToggle.setAttribute('aria-expanded', String(open));
+  $('service-name').textContent = open ? '' : configured ? savedForm.model : '未配置';
+  if (!open) reveal(false);
+}
+serviceToggle.addEventListener('click', () => expand(form.hidden));
 let savedForm, configRevision, draftVersion = 0;
 
 for (const [value, label] of Object.entries(LANGUAGES)) language.add(new Option(label, value));
@@ -72,16 +120,17 @@ function readForm() {
   return { provider: serviceProvider, baseUrl: $('base-url').value, model: $('model').value, apiKey: $('api-key').value, defaultLanguage: language.value, enabled };
 }
 function readDraft() {
-  const { enabled: _enabled, ...draft } = readForm();
+  const { enabled: _enabled, defaultLanguage: _language, ...draft } = readForm();
   return draft;
 }
 function setBusy(value) {
-  busy = value; fields.disabled = value; $('enabled').disabled = value; $('discard-draft').disabled = value;
+  busy = value;
+  fields.disabled = serviceToggle.disabled = language.disabled = $('enabled').disabled = $('discard-draft').disabled = value;
+  renderCapture();
 }
 const isDirty = () => JSON.stringify(readDraft()) !== JSON.stringify(savedForm);
 function draftNotice(text) {
   $('draft-state').hidden = !text;
-  $('discard-draft').hidden = !text;
   $('draft-notice').textContent = text;
 }
 function showService(settings) {
@@ -90,9 +139,7 @@ function showService(settings) {
   $('base-url').value = settings.baseUrl;
   $('model').value = settings.model;
   $('api-key').value = settings.apiKey;
-  $('api-key').type = 'password';
-  $('reveal').textContent = '显示';
-  $('reveal').setAttribute('aria-pressed', 'false');
+  reveal(false);
 }
 provider.addEventListener('change', () => {
   serviceProvider = provider.value;
@@ -101,10 +148,10 @@ function markDirty() {
   notice(message, '');
   if (!savedForm || busy) return;
   const version = ++draftVersion, dirty = isDirty();
-  draftNotice(dirty ? '有未保存修改 · 正在暂存…' : '');
+  draftNotice(dirty ? '正在暂存…' : '');
   // Send immediately: toolbar popups can be destroyed without an unload callback.
-  void send('SETTINGS_DRAFT_SAVE', { configRevision, draft: dirty ? readDraft() : null }).then(() => {
-    if (version === draftVersion) draftNotice(dirty ? '未保存 · 草稿已在本次浏览器会话暂存' : '');
+  void send('SETTINGS_DRAFT_SAVE', { configRevision, draft: dirty ? { ...readDraft(), defaultLanguage: language.value } : null }).then(() => {
+    if (version === draftVersion) draftNotice(dirty ? '未保存 · 已暂存' : '');
   }).catch(() => {
     if (version === draftVersion) draftNotice('草稿暂存失败，请保存配置后再关闭');
   });
@@ -116,17 +163,12 @@ $('discard-draft').addEventListener('click', async () => {
   setBusy(true); ++draftVersion;
   try {
     await send('SETTINGS_DRAFT_SAVE', { configRevision, draft: null });
-    showService(savedForm); language.value = savedForm.defaultLanguage;
-    draftNotice(''); notice(message, '已放弃修改，恢复已保存配置。');
-  } catch (error) { notice(message, error.message || '无法放弃修改，请重试。', 'error'); }
+    showService(savedForm);
+    draftNotice(''); notice(message, '');
+  } catch (error) { notice(message, normalizeError(error).message, 'error'); }
   finally { setBusy(false); }
 });
-$('reveal').addEventListener('click', () => {
-  const show = $('api-key').type === 'password';
-  $('api-key').type = show ? 'text' : 'password';
-  $('reveal').textContent = show ? '隐藏' : '显示';
-  $('reveal').setAttribute('aria-pressed', String(show));
-});
+$('reveal').addEventListener('click', () => reveal($('api-key').type === 'password'));
 async function act(testOnly) {
   if (busy) return;
   if (!form.checkValidity()) {
@@ -138,15 +180,15 @@ async function act(testOnly) {
     const settings = validateSettings(readForm());
     const permission = chrome.permissions.request({ origins: [permissionOrigin(settings.baseUrl)] });
     setBusy(true);
-    notice(feedback, testOnly ? '正在测试连接，通常只需几秒…' : '正在保存…');
-    if (!await permission) throw new Error('未获得 API 地址访问权限，配置未保存。');
-    const data = await send(testOnly ? 'TEST' : 'SETTINGS_SAVE', { settings });
-    if (testOnly) notice(feedback, `连接成功 · ${(data.elapsedMs / 1000).toFixed(1)} 秒${isDirty() ? ' · 尚未保存，请保存配置。' : ' · 当前配置已保存。'}`, 'success');
+    notice(feedback, testOnly ? '正在测试…' : '正在保存…');
+    if (!await permission) throw new TranslationError(testOnly ? '未获得 API 地址访问权限，连接未测试。' : '未获得 API 地址访问权限，配置未保存。', 'PERMISSION');
+    const data = await send(testOnly ? 'TEST' : 'SETTINGS_SAVE', { settings, keepLanguage: true });
+    if (testOnly) notice(feedback, `连接成功 · ${(data.elapsedMs / 1000).toFixed(1)} 秒`, 'success');
     else {
       notice(message, '配置已保存。', 'success');
       window.close();
     }
-  } catch (error) { notice(feedback, error.message || '操作失败，请重试。', 'error'); }
+  } catch (error) { notice(feedback, normalizeError(error).message, 'error'); }
   finally {
     setBusy(false);
   }
@@ -163,15 +205,30 @@ try {
   enabled = settings.enabled;
   language.value = settings.defaultLanguage;
   savedForm = readDraft();
+  configured = Boolean(settings.apiKey && settings.model && settings.baseUrl);
   if (draft) {
-    showService(draft); language.value = draft.defaultLanguage;
-    if (isDirty()) draftNotice('已恢复未保存草稿 · 保存配置后生效');
+    showService(draft);
+    if (isDirty()) draftNotice('未保存 · 已恢复草稿');
   }
+  expand(!configured || isDirty());
   if (edit.draftUnavailable) notice(message, '暂时无法恢复或保留草稿，请保存配置后再关闭。', 'error');
-  fields.disabled = false;
   $('enabled').checked = enabled;
-  $('enabled').disabled = false;
-} catch (error) { notice(message, error.message, 'error'); }
+  setBusy(false);
+} catch (error) { notice(message, normalizeError(error).message, 'error'); }
+
+let lastLanguage = language.value;
+language.addEventListener('change', async () => {
+  if (busy) return;
+  setBusy(true);
+  try {
+    const saved = await send('SET_DEFAULT_LANGUAGE', { defaultLanguage: language.value });
+    lastLanguage = saved.defaultLanguage;
+    notice(message, '');
+  } catch (error) {
+    language.value = lastLanguage;
+    notice(message, normalizeError(error).message, 'error');
+  } finally { setBusy(false); }
+});
 
 $('enabled').addEventListener('change', async () => {
   const toggle = $('enabled');
@@ -180,8 +237,8 @@ $('enabled').addEventListener('change', async () => {
   try {
     const saved = await send('SET_ENABLED', { enabled: toggle.checked });
     enabled = saved.enabled;
-    notice(message, enabled ? '翻译功能已开启。' : '翻译功能已关闭。');
-  } catch (error) { toggle.checked = enabled; notice(message, error.message, 'error'); }
+    notice(message, '');
+  } catch (error) { toggle.checked = enabled; notice(message, normalizeError(error).message, 'error'); }
   finally { setBusy(false); }
 });
 

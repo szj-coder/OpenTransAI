@@ -15,8 +15,8 @@ const api = { runtime: { id: 'x-fixture', getURL: p => '/extension/' + p,
   },
 } };
 Object.defineProperty(window, 'chrome', { value: api, configurable: true });
-await import('/extension/lib/errors-shared.js'); await import('/extension/lib/page-shared.js'); await import('/extension/lib/inline-progress.js'); await import('/extension/lib/inline-scan.js');
-const { registerInlineProgressTests, createInlineProgressDemo } = await import('/tests/inline-progress-browser.js');
+await import('/extension/lib/errors-shared.js'); await import('/extension/lib/text-limits.js'); await import('/extension/lib/page-shared.js'); await import('/extension/lib/inline-progress.js'); await import('/extension/lib/inline-scan.js');
+const { registerInlineProgressTests, createInlineProgressDemo, waitForInlineEntries } = await import('/tests/inline-progress-browser.js');
 const demo = createInlineProgressDemo();
 // Missing feature must fail the visible entry assertion before implementation.
 const resource = await fetch('/extension/lib/x-translation.js');
@@ -49,6 +49,25 @@ const entry = node => node.querySelector('[data-opentransai-x-entry]');
 const button = node => entry(node)?.shadowRoot.querySelector('button');
 const result = node => node.querySelector('[data-opentransai-x-result]');
 const body = node => node.querySelector('[data-testid=tweetText]');
+const currentBody = node => node.querySelector('div[dir="auto"].letterforms-chirp');
+function currentPost({ id, text, detail = false, quote = false }) {
+  const node = document.createElement(quote ? 'div' : 'article');
+  if (!detail) {
+    node.dataset.tfTweetId = id;
+    if (quote) node.dataset.tfQuoteCard = '1';
+    else node.dataset.tfTweetRoot = '';
+  }
+  if (quote) {
+    node.dataset.slot = 'embedded-tweet-frame';
+    node.dataset.href = `/example/status/${id}`;
+    node.setAttribute('role', 'link');
+  }
+  const size = detail && !quote ? 'text-lead' : 'text-body';
+  const content = quote ? node.appendChild(document.createElement('article')) : node;
+  content.innerHTML = `<a href="/example/status/${id}">Example</a><div dir="auto" lang="en" class="${size} whitespace-pre-wrap letterforms-chirp wrap-anywhere"></div>`;
+  currentBody(node).textContent = text;
+  return node;
+}
 function attributedQuote() {
   const quote = post({ quote: true, native: false, id: '901', text: 'Quoted text with its own translation row.' });
   quote.removeAttribute('data-testid'); quote.setAttribute('role', 'link');
@@ -61,7 +80,10 @@ function attributedQuote() {
 async function reset(nodes = [post()]) {
   instance?.dispose(); demo.reset(); status = { enabled: true, configured: true, defaultLanguage: 'zh-CN', configRevision: 'one' };
   posts.replaceChildren(...nodes); ports.length = 0; messages.length = 0;
-  instance = OpenTransAIPage.createXTranslation?.(); await delay(100); return nodes;
+  instance = OpenTransAIPage.createXTranslation?.();
+  if (nodes.length) await waitForInlineEntries(nodes, '[data-opentransai-x-entry]');
+  else await delay(100);
+  return nodes;
 }
 const tests = [];
 const test = (name, fn) => tests.push({ name, fn });
@@ -71,6 +93,65 @@ test('所有文字帖子都有入口，原生翻译和设置齿轮后同排追�
   const native = a.querySelector('[data-testid=translateTweet]'), gear = a.querySelector('[aria-label="翻译设置"]');
   check(native.nextElementSibling === gear && gear.nextElementSibling === entry(a), '入口没有放在原生翻译和设置齿轮之后');
   check(entry(b).nextElementSibling === body(b), '无原生控件入口未在正文上方');
+});
+test('新版时间线、详情和嵌入引用帖分别识别正文，跳过资料卡与展开控件', async () => {
+  const feed = currentPost({ id: '110', text: 'Timeline post' });
+  const detail = currentPost({ id: '111', text: 'Detail post', detail: true });
+  const quote = currentPost({ id: '112', text: 'Quoted post', detail: true, quote: true });
+  const preview = document.createElement('div');
+  preview.setAttribute('role', 'link');
+  preview.innerHTML = '<div dir="auto" class="text-body whitespace-pre-wrap wrap-anywhere">Profile preview</div>';
+  feed.append(preview);
+  currentBody(detail).insertAdjacentHTML('beforeend', '<button type="button" dir="auto" lang="">显示更多</button>');
+  detail.append(quote);
+  await reset([feed, detail]);
+  check(entry(feed)?.nextElementSibling === currentBody(feed) && !entry(preview), '新版时间线缺少入口或误匹配资料卡');
+  check(entry(detail)?.nextElementSibling === currentBody(detail) && entry(quote)?.nextElementSibling === currentBody(quote), '新版详情或引用帖缺少独立入口');
+  check(posts.querySelectorAll('[data-opentransai-x-entry]').length === 3, '新版帖子重复注入入口');
+  button(detail).click(); button(quote).click(); await delay(50);
+  check(ports.length === 2 && ports[0].request.text === 'Detail post' && ports[1].request.text === 'Quoted post', '新版请求混入展开控件或引用内容');
+  ports[1].done('引用帖译文'); await delay(20);
+  check(currentBody(quote).hidden && !currentBody(detail).hidden && result(quote)?.textContent === '引用帖译文', '新版引用译文影响外层帖子');
+});
+test('新版自动译文可恢复原文，按钮在原生翻译和设置之后保持居中', async () => {
+  const node = currentPost({ id: '113', text: 'X 自动译文' });
+  const translated = currentBody(node);
+  translated.removeAttribute('lang');
+  const row = document.createElement('div');
+  row.innerHTML = '<div style="display:flex;align-items:center"><span>翻译自 英语</span><button type="button">显示原文</button></div><button type="button" aria-label="关于自动翻译" aria-haspopup="dialog">?</button>';
+  const native = row.querySelector('button');
+  const settings = row.lastElementChild;
+  translated.before(row);
+  native.addEventListener('click', () => {
+    native.textContent = '显示翻译';
+    const original = translated.cloneNode(false);
+    original.lang = 'en'; original.textContent = 'Actual original';
+    translated.replaceWith(original);
+  });
+  await reset([node]);
+  check(settings.nextElementSibling === entry(node), 'AI 翻译按钮打断新版原生翻译行');
+  const center = element => { const { top, height } = element.getBoundingClientRect(); return top + height / 2; };
+  check(Math.abs(center(native) - center(button(node))) < 1, '新版翻译按钮未垂直居中');
+  button(node).click(); await waitForOriginal(node);
+  check(ports.length === 1 && ports[0].request.text === 'Actual original', '新版自动译文没有切回原文');
+  ports[0].done('真实原文的译文'); await delay(20);
+  check(currentBody(node).hidden && result(node)?.textContent === '真实原文的译文' && settings.nextElementSibling === entry(node), '新版自动翻译结果未正确显示');
+  button(node).click();
+  check(!currentBody(node).hidden && !result(node) && node.querySelectorAll('[data-opentransai-x-entry]').length === 1, '恢复新版原文后入口丢失或重复');
+});
+test('新版虚拟列表仅更新帖子 ID 或引用路径时丢弃旧翻译', async () => {
+  for (const [node, attribute, value] of [
+    [currentPost({ id: '114', text: 'Reused feed' }), 'data-tf-tweet-id', '214'],
+    [currentPost({ id: '115', text: 'Reused quote', detail: true, quote: true }), 'data-href', '/example/status/215'],
+  ]) {
+    await reset([node]); button(node).click(); await delay(50);
+    const stale = ports[0];
+    node.setAttribute(attribute, value); await delay(100);
+    stale.done('过期译文');
+    check(stale.closed && button(node) && !result(node), `新版 ${attribute} 变更后旧任务未清理`);
+    button(node).click(); await delay(50);
+    check(ports.length === 2 && ports[1].request.text === currentBody(node).textContent, `新版 ${attribute} 变更后无法翻译`);
+  }
 });
 test('点击等待保留原文，首段切换，完成后恢复完整原节点和缓存', async () => {
   const [a] = await reset(); const original = body(a); original.innerHTML = 'Hello <a href="https://example.com/">world</a>!<br><img alt="😀">'; await delay(80);
@@ -117,7 +198,8 @@ test('正文更新和虚拟列表复用丢弃迟到结果，新内容重新翻�
   button(a).click(); await delay(40); check(ports[1].request.text === 'Expanded new text', '未重新读取正文');
 });
 test('动态追加幂等，删除帖子取消任务，迟到结果不再挂载', async () => {
-  await reset([]); const a = post(); posts.append(a); await delay(100); a.append(document.createElement('span')); await delay(100);
+  await reset([]); const a = post(); posts.append(a); await waitForInlineEntries([a], '[data-opentransai-x-entry]');
+  a.append(document.createElement('span')); await delay(100);
   check(a.querySelectorAll('[data-opentransai-x-entry]').length === 1, '重复注入'); button(a).click(); await delay(40); a.remove(); await delay(100);
   check(ports[0].closed && messages.some(m => m.type === 'CANCEL' && m.scope === 'x-post'), '移除帖子未清理任务'); ports[0].done(); await delay(40); check(!posts.querySelector('[data-opentransai-x-result]'), '迟到结果重新挂载');
 });

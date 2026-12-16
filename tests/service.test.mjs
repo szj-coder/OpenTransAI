@@ -7,7 +7,7 @@ globalThis.crypto ||= webcrypto;
 
 const contentSender = { id: 'extension-id', tab: { id: 7 }, frameId: 0, url: 'https://example.com/' };
 const optionsSender = { id: 'extension-id', url: 'chrome-extension://extension-id/popup.html' };
-function setup({ configured = true, allowed = true, enabled = true, fetchImpl, permissionCheck } = {}) {
+function setup({ configured = true, allowed = true, enabled = true, fetchImpl, permissionCheck, detectLanguage } = {}) {
   let stored = configured ? { ...DEFAULT_SETTINGS, apiKey: 'private-key', enabled } : undefined;
   let access;
   const opened = [];
@@ -20,6 +20,7 @@ function setup({ configured = true, allowed = true, enabled = true, fetchImpl, p
       set: async value => { if (Object.hasOwn(value, 'settings')) stored = value.settings; },
     } },
     permissions: { contains: permissionCheck || (async () => allowed) },
+    i18n: { detectLanguage },
   };
   const service = createService(api, { fetchImpl });
   return { service, stored: () => stored, access: () => access, opened };
@@ -67,6 +68,90 @@ test('翻译只使用已保存配置，忽略内容脚本伪造的服务和 Key'
 test('未配置和关闭时不允许发出翻译请求', async () => {
   await assert.rejects(setup({ configured: false }).service.handle({ type: 'TRANSLATE', text: 'Hello', requestId: 'one' }, contentSender), /配置/);
   await assert.rejects(setup({ enabled: false }).service.handle({ type: 'TRANSLATE', text: 'Hello', requestId: 'one' }, contentSender), /关闭/);
+});
+
+test('划词简繁互转只用本地语言识别和词组转换，零 AI 请求', async () => {
+  const detected = [];
+  const { service } = setup({
+    configured: false,
+    permissionCheck() { assert.fail('本地转换不应检查 AI 权限'); },
+    fetchImpl() { assert.fail('本地转换不应调用 AI'); },
+    async detectLanguage(text) {
+      detected.push(text);
+      return { isReliable: false, languages: [{ language: 'zh', percentage: 100 }] };
+    },
+  });
+  for (const [text, targetLanguage, translation] of [
+    ['头发和发展', 'zh-TW', '頭髮和發展'],
+    ['頭髮和發展', 'zh-CN', '头发和发展'],
+    ['你好，明天一起吃午餐。', 'zh-TW', '你好，明天一起吃午餐。'],
+  ]) {
+    assert.deepEqual(await service.handle({ type: 'TRANSLATE', requestId: 'local', text, targetLanguage }, contentSender),
+      { sourceLanguage: 'zh', targetLanguage, translation, localConversion: true });
+  }
+  assert.deepEqual(detected, ['头发和发展', '頭髮和發展', '你好，明天一起吃午餐。']);
+});
+
+test('已识别的中文划词直接转换混排字形并保留代码、URL 和标识符', async () => {
+  const { service } = setup({
+    allowed: false,
+    fetchImpl() { assert.fail('本地转换不应调用 AI'); },
+    detectLanguage() { assert.fail('应复用已识别的源语言'); },
+  });
+  const literal = 'https://example.test/文档 `头发` @账号 #发展';
+  const url = 'https://example.test/版本_(说明)';
+  const text = `頭髮和发展。\n${literal}\n看[链接](${url})然后发展。`;
+  const result = await service.handle({ type: 'TRANSLATE', requestId: 'known', text, sourceLanguage: 'zh-Hant', targetLanguage: 'zh-TW' }, contentSender);
+  assert.deepEqual(result, {
+    sourceLanguage: 'zh-Hant', targetLanguage: 'zh-TW',
+    translation: `頭髮和發展。\n${literal}\n看[鏈接](${url})然後發展。`, localConversion: true,
+  });
+});
+
+test('本地识别用另一种字形复核短中文词语', async () => {
+  const detected = [];
+  const { service } = setup({
+    configured: false,
+    fetchImpl() { assert.fail('本地转换不应调用 AI'); },
+    async detectLanguage(text) {
+      detected.push(text);
+      return { isReliable: false, languages: [{ language: text === '设置' ? 'ca' : 'zh', percentage: 100 }] };
+    },
+  });
+  const result = await service.handle({ type: 'TRANSLATE', requestId: 'short', text: '设置', targetLanguage: 'zh-TW' }, contentSender);
+  assert.equal(result.translation, '設置');
+  assert.deepEqual(detected, ['设置', '設置']);
+});
+
+test('已知日语和含假名的划词目标选中文时仍调用一次模型翻译', async () => {
+  const requests = [];
+  const { service } = setup({
+    async detectLanguage() { return { isReliable: false, languages: [{ language: 'zh', percentage: 100 }] }; },
+    async fetchImpl(_url, init) {
+      requests.push(JSON.parse(JSON.parse(init.body).messages[1].content).text);
+      return new Response(JSON.stringify({ choices: [{ message: { content: JSON.stringify({ sourceLanguage: 'ja', targetLanguage: 'zh-CN', translation: '请确认。' }) } }] }));
+    },
+  });
+  for (const source of [{ text: '新宿駅', sourceLanguage: 'ja' }, { text: '情報を確認してください。' }, { text: '東京都', languageHint: 'ja-JP' }]) {
+    const result = await service.handle({ type: 'TRANSLATE', requestId: 'foreign', ...source, targetLanguage: 'zh-CN' }, contentSender);
+    assert.equal(result.translation, '请确认。');
+  }
+  assert.deepEqual(requests, ['新宿駅', '情報を確認してください。', '東京都']);
+});
+
+test('划词在等待本地识别时取消，检测返回后也不会发布结果或调用 AI', async () => {
+  let entered, finish;
+  const started = new Promise(resolve => { entered = resolve; });
+  const { service } = setup({
+    fetchImpl() { assert.fail('取消后不应调用 AI'); },
+    detectLanguage() { return new Promise(resolve => { finish = resolve; entered(); }); },
+  });
+  const requestId = 'local-cancel';
+  const cancelled = assert.rejects(service.handle({ type: 'TRANSLATE', requestId, text: '發展', targetLanguage: 'zh-CN' }, contentSender), { code: 'CANCELLED' });
+  await started;
+  await service.handle({ type: 'CANCEL', requestId }, contentSender);
+  finish({ isReliable: true, languages: [{ language: 'zh', percentage: 100 }] });
+  await cancelled;
 });
 
 test('连接测试不持久化未保存配置，切换开关保留其他设置', async () => {

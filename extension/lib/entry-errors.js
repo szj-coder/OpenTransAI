@@ -54,7 +54,7 @@ export async function sendEntryMessage(api, tabId, message, frameId = 0) {
 }
 
 export function createEntryErrors(api, diagnostics) {
-  const attempts = new Map(), cached = new Map(), mutations = new Map();
+  const attempts = new Map(), started = new Map(), cached = new Map(), mutations = new Map();
   const serial = (tabId, operation) => {
     const next = (mutations.get(tabId) || Promise.resolve()).then(operation);
     const settled = next.catch(() => {}).finally(() => { if (mutations.get(tabId) === settled) mutations.delete(tabId); });
@@ -78,7 +78,7 @@ export function createEntryErrors(api, diagnostics) {
   const current = (tabId, attempt) => attempts.get(tabId) === attempt;
   return {
     clear,
-    begin(tabId) { const attempt = crypto.randomUUID(); attempts.set(tabId, attempt); void clear(tabId, attempt); return attempt; },
+    begin(tabId) { const attempt = crypto.randomUUID(); attempts.set(tabId, attempt); started.set(attempt, Date.now()); if (started.size > 100) started.delete(started.keys().next().value); void clear(tabId, attempt); return attempt; },
     forget(tabId) { attempts.delete(tabId); void clear(tabId); },
     async success(tabId, attempt) { await clear(tabId, attempt); },
     async get(tabId) {
@@ -91,7 +91,7 @@ export function createEntryErrors(api, diagnostics) {
       const [code, message, hint] = reasons[reason];
       const diagnostic = { operation: info.menuItemId === 'capture-translation' ? 'ENTRY_CAPTURE' : 'ENTRY_IMAGE', sourceKind: info.menuItemId === 'capture-translation' ? 'screenshot' : 'image', stage: 'entry', step: steps[failure?.entryStep] ? failure.entryStep : 'entry_validation', reason, code, pageKind: kind, tabId: tab.id, frameId: info.frameId || 0, requestId: attempt };
       if (failure?.entryPreviousReason) diagnostic.previousReason = failure.entryPreviousReason;
-      const error = { requestId: attempt, code, message, hint, sourceKind: diagnostic.sourceKind, diagnostic };
+      const error = { requestId: attempt, startedAt: started.get(attempt), code, message, hint, sourceKind: diagnostic.sourceKind, diagnostic };
       error.details = detail(error);
       const valid = async () => {
         if (!current(tab.id, attempt)) return false;
@@ -103,7 +103,7 @@ export function createEntryErrors(api, diagnostics) {
         if (kind !== 'restricted') {
           try {
             const response = await sendEntryMessage(api, tab.id, { type: 'ENTRY_ERROR', error, expectedUrl: tab.url });
-            if (response?.ok) { diagnostic.display = 'translation_panel'; return; }
+            if (response?.ok) { diagnostic.display = response.suppressed ? 'suppressed' : 'translation_panel'; return; }
           } catch { /* The fallback dialog does not depend on content scripts. */ }
           if (!await valid()) { diagnostic.display = 'suppressed'; return; }
           try {

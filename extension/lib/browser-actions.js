@@ -36,6 +36,26 @@ export function createBrowserActions(api, { readStatus, requireTrusted, runOpera
     return source;
   };
   const enabled = async () => { if (!(await readStatus()).enabled) fail('翻译功能已关闭，请在扩展菜单中开启。', 'DISABLED'); };
+  async function topAnchor({ anchor, framePath }, sender) {
+    if (!anchor || ![anchor.left, anchor.right, anchor.top, anchor.bottom].every(Number.isFinite)) return null;
+    if (!sender.frameId) return anchor;
+    if (!Array.isArray(framePath) || !framePath.length || framePath.length > 16 ||
+        !framePath.every(i => Number.isSafeInteger(i) && i >= 0)) return null;
+    // Query each ancestor in parallel. The first parent is the top document;
+    // deeper lookups are answered only by the matching content script.
+    const frames = await Promise.all(framePath.map((_, index) => {
+      const query = { type: 'FRAME_GEOMETRY', path: framePath.slice(0, index + 1) };
+      return (index ? api.tabs.sendMessage(sender.tab.id, query) : topMessage(sender.tab.id, query)).catch(() => null);
+    }));
+    let { left, right, top, bottom } = anchor;
+    for (const frame of frames.reverse()) {
+      if (!frame || ![frame.left, frame.top, frame.scaleX, frame.scaleY].every(Number.isFinite) ||
+          frame.scaleX <= 0 || frame.scaleY <= 0) return null;
+      left = frame.left + left * frame.scaleX; right = frame.left + right * frame.scaleX;
+      top = frame.top + top * frame.scaleY; bottom = frame.top + bottom * frame.scaleY;
+    }
+    return { left, right, top, bottom };
+  }
   async function open(message, sender, nativeEntry = false) {
     await enabled();
     if (!sender.tab?.id || !['text', 'image'].includes(message.sourceKind)) fail('无效的翻译来源。', 'FORMAT');
@@ -44,6 +64,7 @@ export function createBrowserActions(api, { readStatus, requireTrusted, runOpera
     let source = [...sources.values()].find(s => s.tabId === sender.tab.id && s.documentId === sender.documentId && s.token === message.token && s.url === message.url && s.kind === 'image');
     if (!source) {
       source = { id: uid(), tabId: sender.tab.id, frameId: sender.frameId || 0, documentId: sender.documentId, token: message.token, url: message.url, text: message.text, kind: message.sourceKind };
+      if (source.kind === 'text' && typeof message.languageHint === 'string' && message.languageHint.length <= 64) source.languageHint = message.languageHint;
       // Keep only a few current source handles; image/text bytes live in the page, not a history store.
       const previous = [...sources.values()].filter(s => s.tabId === sender.tab.id);
       for (const old of previous.slice(0, Math.max(0, previous.length - 3))) sources.delete(old.id);
@@ -53,7 +74,8 @@ export function createBrowserActions(api, { readStatus, requireTrusted, runOpera
       state.sources = state.sources.filter(item => item.id !== source.id && (item.tabId !== source.tabId || sources.has(item.id)));
       state.sources.push(source);
     });
-    const notification = { type: 'OPEN_SOURCE', source, anchor: sender.frameId ? null : message.anchor || null };
+    const notification = { type: 'OPEN_SOURCE', source, anchor: await topAnchor(message, sender) };
+    if (sender.frameId && Number.isFinite(message.startedAt)) notification.startedAt = message.startedAt;
     if (nativeEntry) {
       const response = await entryMessage(sender.tab.id, notification);
       if (!response?.ok) fail('The message port closed before a response was received.', 'PAGE_CONNECTION');
@@ -71,7 +93,7 @@ export function createBrowserActions(api, { readStatus, requireTrusted, runOpera
     return { ...tab, url };
   }
   async function handle(message, sender) {
-    if (['TASK_OPEN', 'SOURCE_BIND', 'REQUEST_ACCESS', 'ACCESS_GET', 'ACCESS_RESULT', 'CAPTURE_MODE', 'PREPARE_CAPTURE', 'CAPTURE_REGION'].includes(message.type)) await recover();
+    if (['START_CAPTURE', 'TASK_OPEN', 'SOURCE_BIND', 'REQUEST_ACCESS', 'ACCESS_GET', 'ACCESS_RESULT', 'CAPTURE_MODE', 'PREPARE_CAPTURE', 'CAPTURE_REGION'].includes(message.type)) await recover();
     if (message.type === 'TASK_OPEN') return open(message, sender);
     if (message.type === 'SOURCE_BIND') { await sourceFor(message.sourceId, sender, true); return {}; }
     if (['DISMISS_PANEL', 'CLOSE_PANEL'].includes(message.type)) {
@@ -116,10 +138,15 @@ export function createBrowserActions(api, { readStatus, requireTrusted, runOpera
     }
     if (message.type === 'START_CAPTURE') {
       requireTrusted(sender); await enabled();
-      const tab = await api.tabs.get(message.tabId);
-      if (!/^https?:/.test(tab.url || '')) fail('当前页面不支持框选截图翻译。', 'CAPTURE_UNAVAILABLE');
+      const tab = await activeTab({ tab: { id: message.tabId } });
       temporary.set(tab.id, tab.url);
-      await topMessage(tab.id, { type: 'BEGIN_CAPTURE' });
+      try {
+        const response = await entryMessage(tab.id, { type: 'BEGIN_CAPTURE' });
+        if (!response?.ok) fail('请刷新网页后重新框选。', 'PAGE_CONNECTION');
+      } catch (error) {
+        temporary.delete(tab.id);
+        throw error;
+      }
       return {};
     }
     if (message.type === 'PREPARE_CAPTURE') {
@@ -156,6 +183,16 @@ export function createBrowserActions(api, { readStatus, requireTrusted, runOpera
       const tab = await activeTab(sender);
       const before = await api.tabs.sendMessage(tab.id, { type: 'CAPTURE_VERIFY', nonce: message.nonce }, { documentId: sender.documentId });
       if (!before?.valid || JSON.stringify(before.viewport) !== JSON.stringify(message.viewport)) fail('页面已变化，请重新框选。', 'CAPTURE_CHANGED');
+      // Device emulation can leave the tab larger than the page even when
+      // both viewport checks agree. Do not crop a different capture surface.
+      if (tab.width && tab.height) {
+        const v = before.viewport, zoom = await api.tabs.getZoom(tab.id);
+        const scale = zoom * (v.scale || 1), tolerance = Math.max(2, zoom);
+        if (Math.abs(tab.width - (v.captureWidth ?? v.width) * scale) > tolerance ||
+            Math.abs(tab.height - (v.captureHeight ?? v.height) * scale) > tolerance) {
+          fail('页面与截图尺寸不一致，请重新框选。', 'CAPTURE_CHANGED');
+        }
+      }
       if (captureRevision !== revision) fail('页面已切换或缩放，请重新框选。', 'CAPTURE_CHANGED');
       let data;
       try { data = await api.tabs.captureVisibleTab(tab.windowId, { format: 'png' }); }

@@ -2,6 +2,7 @@
 (() => {
   const initialize = () => {
   const A = globalThis.OpenTransAIPage, E = globalThis.OpenTransAIErrors;
+  const { exceedsSourceLimit, translationErrorCode } = globalThis.OpenTransAITextLimits;
   if (!A?.createInlineProgress || !E || A.createRedditTranslation) return;
   const HOSTS = ['reddit.com', 'www.reddit.com', 'new.reddit.com', 'old.reddit.com', 'sh.reddit.com'];
   const OWNER = 'shreddit-post, shreddit-comment, .thing.link, .thing.comment';
@@ -157,16 +158,7 @@
     }
     function render(record) {
       if (!alive(record)) return;
-      record.button.textContent = record.state === 'waiting' ? '取消翻译' : ['streaming', 'ready', 'incomplete'].includes(record.state) ? '显示原文' : record.state === 'error' ? '重试翻译' : 'AI 翻译';
-      record.button.title = `OpenTransAI · ${record.button.textContent}`;
-      record.button.setAttribute('aria-label', record.button.title);
-      record.button.disabled = false;
-      record.button.setAttribute('aria-busy', String(record.busy));
-      record.button.setAttribute('aria-pressed', String(['streaming', 'ready', 'incomplete'].includes(record.state)));
-      const notice = record.busy ? '翻译中…' : record.state === 'incomplete' ? `译文未完成 · ${record.error}` : record.error || '';
-      if (record.notice.textContent !== notice) record.notice.textContent = notice;
-      record.retry.hidden = record.state !== 'incomplete'; record.settings.hidden = !record.needsSettings;
-      record.result?.setAttribute('aria-busy', String(record.busy));
+      A.renderInlineState(record);
       place(record);
     }
     function fail(record, error) {
@@ -175,8 +167,7 @@
       if (!alive(record)) return;
       if (!record.result) restore(record);
       record.state = record.result ? 'incomplete' : 'error';
-      const safe = E.normalizeError(error);
-      record.error = safe.message; record.needsSettings = E.errorRecovery(safe.code, 'text').settings;
+      record.error = E.normalizeError(error);
       render(record);
     }
     function show(record, translation) {
@@ -196,11 +187,11 @@
     }
     async function toggle(record, retry = false) {
       if (!alive(record) || (retry && record.busy)) return;
-      if (!retry && ['waiting', 'streaming', 'ready', 'incomplete'].includes(record.state)) { cancel(record); restore(record); record.error = ''; record.needsSettings = false; render(record); return; }
+      if (!retry && ['waiting', 'streaming', 'ready', 'incomplete'].includes(record.state)) { cancel(record); restore(record); record.error = null; render(record); return; }
       const force = retry || record.state === 'error';
       cancel(record); restore(record); const version = record.version;
       const valid = () => alive(record) && record.version === version && textOf(record.body) === record.snapshot && sameMedia(record);
-      record.state = 'waiting'; record.busy = true; record.error = ''; record.needsSettings = false; render(record);
+      record.state = 'waiting'; record.busy = true; record.error = null; render(record);
       try {
         const current = await refreshStatus();
         if (!valid()) return;
@@ -208,7 +199,7 @@
         if (!current.configured) throw { code: 'CONFIG' };
         const text = textOf(record.body);
         if (!text) throw { code: 'FORMAT' };
-        if (text.length > 12000) throw { code: 'LIMIT' };
+        if (exceedsSourceLimit(text)) throw { code: 'LIMIT' };
         const key = JSON.stringify([record.identity, text, current.defaultLanguage, current.configRevision]);
         if (!force && cache.has(key)) { const value = cache.get(key); remember(key, value); record.busy = false; record.state = 'ready'; show(record, value); return; }
         const stream = A.connect({ name: 'translation' }); record.port = stream;
@@ -221,8 +212,9 @@
           if (message.type === 'PROGRESS') { record.progress.push(message.data?.translation); }
           else if (message.type === 'DONE') {
             finished = true;
-            if (typeof message.data?.translation !== 'string' || !message.data.translation.trim() || message.data.translation.length > 100000) { fail(record, { code: 'FORMAT' }); return; }
-            const translation = message.data.translation;
+            const translation = message.data?.translation;
+            const code = translationErrorCode(translation);
+            if (code) { fail(record, { code }); return; }
             record.progress.flush(translation); cancel(record);
             if (!alive(record)) return;
             remember(key, translation); record.state = 'ready'; show(record, translation);
@@ -270,7 +262,7 @@
         if (!alive(record) || !status?.enabled || !parts(record.owner).includes(record.body)) { if (record.owner.isConnected) scan.add(record.owner); remove(record); continue; }
         const text = textOf(record.body);
         if (!text) { remove(record); continue; }
-        if (text !== record.snapshot || !sameMedia(record)) { cancel(record); restore(record); record.snapshot = text; record.media = mediaOf(record.body); record.error = ''; record.needsSettings = false; render(record); }
+        if (text !== record.snapshot || !sameMedia(record)) { cancel(record); restore(record); record.snapshot = text; record.media = mediaOf(record.body); record.error = null; render(record); }
         place(record);
       }
       typographyBatch = null;

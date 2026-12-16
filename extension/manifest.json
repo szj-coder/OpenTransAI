@@ -44,7 +44,9 @@
       "js": [
         "lib/boot.js",
         "lib/errors-shared.js",
+        "lib/text-limits.js",
         "lib/page-shared.js",
+        "lib/identifiers.js",
         "lib/image-format.js",
         "lib/panel.js",
         "lib/image-entry.js",

@@ -5,8 +5,8 @@ import vm from 'node:vm';
 
 // Run the real content controller; substitute only page widgets and Chrome I/O.
 async function controller({ child = false, missingRuntime = false } = {}) {
-  let pinned = false, actions, receive, uuid = 0, prepare, captureStarts = 0, opened = 0, closed = 0, renders = 0, focused = 0, rendered, now = 100;
-  const ports = [], messages = [], selections = [], listeners = new Map();
+  let pinned = false, actions, receive, entryError, uuid = 0, prepare, captureStarts = 0, opened = 0, closed = 0, renders = 0, focused = 0, rendered, now = 100;
+  const ports = [], messages = [], selections = [], notices = [], listeners = new Map();
   const timers = new Map(), faults = {};
   const panelHost = { id: 'opentransai-root' };
   const capture = { active: false, async begin() { captureStarts++; capture.active = true; }, cancel() { capture.active = false; }, verify: () => ({}) };
@@ -14,7 +14,7 @@ async function controller({ child = false, missingRuntime = false } = {}) {
   const image = { dataUrl: 'data:image/png;base64,eA==', width: 100, height: 100 };
   const A = {
     uid: () => `test-id-${++uuid}`,
-    createEntries: () => ({ hide() {}, claim() {}, read: async () => ({}), context: async () => { if (faults.context) throw faults.context; }, async selection(snapshot) { selections.push(snapshot); } }),
+    createEntries: ({ onError }) => { entryError = onError; return { hide() {}, claim() {}, read: async () => ({}), context: async () => { if (faults.context) throw faults.context; }, async selection(snapshot) { selections.push(snapshot); } }; },
     createPanel(callbacks) {
       actions = callbacks;
       return {
@@ -22,7 +22,7 @@ async function controller({ child = false, missingRuntime = false } = {}) {
         open(task) { pinned = false; opened++; rendered = { ...task }; },
         render(task) { renders++; rendered = { ...task }; },
         contains(event) { return event.composedPath().includes(panelHost); },
-        close() { closed++; }, pause() {}, focus() {}, resetScroll() {}, notice() {},
+        close() { closed++; }, pause() {}, focus() {}, resetScroll() {}, notice(text) { notices.push(text); },
       };
     },
     createCapture: () => capture,
@@ -71,6 +71,7 @@ async function controller({ child = false, missingRuntime = false } = {}) {
     HTMLInputElement: class {}, HTMLTextAreaElement: class {}, Date,
     getSelection: () => ({ rangeCount: 1, isCollapsed: false, toString: () => 'selected text', getRangeAt: () => ({ getBoundingClientRect: () => ({ left: 10, right: 50, top: 20, bottom: 40 }) }) }),
   });
+  vm.runInContext(await readFile(new URL('../extension/lib/errors-shared.js', import.meta.url), 'utf8'), context);
   vm.runInContext(await readFile(new URL('../extension/lib/page-shared.js', import.meta.url), 'utf8'), context);
   const { send: _send, ...widgets } = A;
   Object.assign(context.OpenTransAIPage, widgets);
@@ -78,8 +79,9 @@ async function controller({ child = false, missingRuntime = false } = {}) {
   const flush = async () => { for (let i = 0; i < 30; i++) await Promise.resolve(); };
   const dispatch = message => receive?.(message, null, () => {});
   return {
-    ports, messages, flush, panelHost, capture, chrome, runtime, timers, faults, listeners, document, selections,
+    ports, messages, notices, flush, panelHost, capture, chrome, runtime, timers, faults, listeners, document, selections,
     pin(value) { pinned = value; },
+    entryError(error, anchor) { entryError(error, anchor); },
     get actions() { return actions; }, get task() { return rendered; },
     stats: () => ({ captureStarts, opened, closed, renders, focused }),
     tick() { now += 10; return 1000 + now; },
@@ -89,6 +91,27 @@ async function controller({ child = false, missingRuntime = false } = {}) {
     async open(id = 'image-source-1') { dispatch({ type: 'OPEN_SOURCE', source: { kind: 'image', id }, anchor: null }); await flush(); },
   };
 }
+
+test('missing text geometry recovers only the matching local selection before focus moves', async () => {
+  for (const [text, frameId, matches] of [['selected text', 0, true], ['unrelated', 0, false], ['selected text', 3, false]]) {
+    const h = await controller();
+    h.dispatch({ type: 'OPEN_SOURCE', source: { kind: 'text', id: 'word', text, frameId }, anchor: null });
+    await h.flush();
+    assert.deepEqual(h.task.anchor && { ...h.task.anchor }, matches ? { left: 10, right: 50, top: 20, bottom: 40 } : null);
+    assert.equal(h.ports.length, 1);
+  }
+});
+
+test('selection errors keep the click anchor and late iframe placement cannot replace a newer panel', async () => {
+  const h = await controller(), anchor = { left: 70, right: 95, top: 200, bottom: 224 };
+  const startedAt = h.tick(); h.tick();
+  h.entryError({ code: 'LIMIT' }, anchor);
+  assert.equal(h.task.anchor, anchor);
+  const response = await h.response({ type: 'OPEN_SOURCE', startedAt, source: { kind: 'text', id: 'late-frame', text: 'old', frameId: 2 } });
+  assert.equal(response.suppressed, true);
+  assert.equal(h.task.anchor, anchor);
+  assert.equal(h.ports.length, 0);
+});
 
 test('outside pointer closes and cancels without restoring old focus or accepting late stream events', async () => {
   const h = await controller(); await h.open();
@@ -225,6 +248,23 @@ for (const kind of ['image', 'screenshot']) {
     assert.equal(h.task.state, 'ready'); assert.equal(h.task.targetLanguage, 'en');
   });
 }
+
+test('a text language switch reuses the source label only for the current selection', async () => {
+  const h = await controller();
+  h.dispatch({ type: 'OPEN_SOURCE', source: { kind: 'text', id: 'first-selection', text: '头发', languageHint: 'zh-CN' } }); await h.flush();
+  const automatic = h.ports[0];
+  automatic.receive({ type: 'DONE', requestId: automatic.payload.requestId, data: { sourceLanguage: 'zh-Hans', targetLanguage: 'en', translation: 'Hair' } });
+
+  h.actions.language('zh-TW'); await h.flush();
+  const local = h.ports[1].payload;
+  assert.equal(local.text, '头发');
+  assert.equal(local.sourceLanguage, 'zh-Hans');
+  assert.equal(local.targetLanguage, 'zh-TW');
+  assert.equal(local.languageHint, 'zh-CN');
+
+  h.dispatch({ type: 'OPEN_SOURCE', source: { kind: 'text', id: 'new-selection', text: 'Different selection' } }); await h.flush();
+  assert.equal(Object.hasOwn(h.ports[2].payload, 'sourceLanguage'), false);
+});
 
 test('reopening an automatically translated Chinese image reuses its English result', async () => {
   const h = await controller(); await h.open();
@@ -427,4 +467,177 @@ test('Escape from an iframe closes a pinned top panel without accepting a stale 
   child.dispatch({ type: 'CAPTURE_VISIBILITY', active: true });
   child.messages.length = 0; child.listeners.get('keydown')({ key: 'Escape' }); await child.flush();
   assert.equal(child.messages.length, 0, 'iframe Escape interrupted screenshot selection');
+});
+
+for (const action of ['settings', 'access']) {
+  test(`${action} failure is an auxiliary notice and preserves the active translation`, async () => {
+    const h = await controller(); await h.open();
+    const old = h.ports[0], id = old.payload.requestId;
+    old.receive({ type: 'PROGRESS', requestId: id, data: { translation: '已生成部分' } });
+    h.faults.send = async () => { throw Error('browser failure https://private.test'); };
+    h.actions[action](); await h.flush();
+    assert.equal(h.task.busy, true); assert.equal(h.task.state, 'translating');
+    assert.equal(h.task.translation, '已生成部分'); assert.equal(old.closed, undefined);
+    assert.equal(h.notices.length, 1); assert.doesNotMatch(h.notices[0], /private/);
+    old.receive({ type: 'DONE', requestId: id, data: { translation: '正常完成', outcome: 'translated' } });
+    assert.equal(h.task.state, 'ready'); assert.equal(h.task.translation, '正常完成');
+  });
+}
+
+test('late settings failure cannot reopen a dismissed translation panel', async () => {
+  const h = await controller(); await h.open(); let reject;
+  h.faults.send = type => type === 'OPEN_SETTINGS' ? new Promise((_, fail) => { reject = fail; }) : { ok: true, data: {} };
+  h.actions.settings(); h.actions.close(); const before = h.stats();
+  reject(Error('settings unavailable')); await h.flush();
+  assert.equal(h.stats().opened, before.opened); assert.equal(h.stats().renders, before.renders);
+  assert.equal(h.notices.length, 0);
+});
+
+test('repeated settings clicks share one pending action and can retry after failure', async () => {
+  const h = await controller(); await h.open(); let reject, calls = 0;
+  h.faults.send = type => {
+    if (type !== 'OPEN_SETTINGS') return { ok: true, data: {} };
+    calls++; return new Promise((_resolve, fail) => { reject = fail; });
+  };
+  h.actions.settings(); h.actions.settings(); await h.flush(); assert.equal(calls, 1);
+  reject(Error('native failure')); await h.flush();
+  h.actions.settings(); await h.flush(); assert.equal(calls, 2);
+  reject(Error('native failure')); await h.flush(); assert.equal(h.task.busy, true);
+});
+
+test('terminal authentication failure rejects duplicate errors and disconnect notifications', async () => {
+  const h = await controller(); await h.open(); const port = h.ports[0], requestId = port.payload.requestId;
+  port.receive({ type: 'PROGRESS', requestId, data: { translation: '已有片段' } });
+  port.receive({ type: 'ERROR', requestId, error: 'private-key', code: 'AUTH' });
+  assert.equal(h.task.busy, false); assert.equal(h.task.translation, '已有片段');
+  assert.doesNotMatch(h.task.error, /private-key/); assert.equal(h.timers.size, 0);
+  const renders = h.stats().renders;
+  h.actions.retry(); await h.flush(); assert.equal(h.ports.length, 1);
+  port.receive({ type: 'ERROR', requestId, code: 'AUTH' }); port.disconnected();
+  assert.equal(h.stats().renders, renders);
+});
+
+test('cancelled entry does not open a panel or interrupt an unrelated translation', async () => {
+  const h = await controller(); h.entryError({ name: 'AbortError' });
+  assert.equal(h.stats().opened, 0);
+});
+
+test('cancelled auxiliary operation remains silent and preserves loading', async () => {
+  const h = await controller(); await h.open();
+  h.faults.send = async () => ({ ok: false, code: 'CANCELLED' });
+  h.actions.settings(); await h.flush();
+  assert.equal(h.task.busy, true); assert.equal(h.notices.length, 0);
+});
+
+test('repeated retry while pending does not send another translation request', async () => {
+  const h = await controller(); await h.open();
+  h.actions.retry(); h.actions.retry(); await h.flush();
+  assert.equal(h.ports.length, 1); assert.equal(h.ports[0].closed, undefined);
+});
+
+test('terminal stream failure clears timers and preserves partial content with safe feedback', async () => {
+  const h = await controller(); await h.open(); const port = h.ports[0], requestId = port.payload.requestId;
+  port.receive({ type: 'PROGRESS', requestId, data: { translation: '保留片段' } });
+  port.receive({ type: 'ERROR', requestId, code: 'SERVICE', error: 'Internal raw token-secret' });
+  assert.equal(h.timers.size, 0); assert.equal(h.task.busy, false); assert.equal(h.task.translation, '保留片段');
+  assert.equal(h.task.code, 'SERVICE'); assert.doesNotMatch(h.task.error, /raw|token-secret/);
+});
+
+test('a repeated entry error cannot resurrect its dismissed panel', async () => {
+  const h = await controller();
+  const error = { requestId: 'failed-entry-1', sourceKind: 'image', code: 'ENTRY_FAILED', message: '入口失败' };
+  await h.response({ type: 'ENTRY_ERROR', expectedUrl: 'https://page.example/', error });
+  h.actions.close(); const before = h.stats();
+  const response = await h.response({ type: 'ENTRY_ERROR', expectedUrl: 'https://page.example/', error });
+  assert.equal(h.stats().opened, before.opened); assert.equal(response.ok, true); assert.equal(response.suppressed, true);
+});
+
+test('entry failure started before a newer task cannot replace the current translation', async () => {
+  const h = await controller(), startedAt = h.tick(); h.tick(); await h.open('newer-image');
+  const before = h.stats(), port = h.ports[0];
+  const response = await h.response({ type: 'ENTRY_ERROR', expectedUrl: 'https://page.example/', error: { requestId: 'old-entry', startedAt, sourceKind: 'image', code: 'ENTRY_FAILED', message: '入口失败' } });
+  assert.equal(h.stats().opened, before.opened); assert.equal(h.task.source.id, 'newer-image');
+  assert.equal(port.closed, undefined); assert.equal(response.suppressed, true);
+});
+
+test('Escape cancels screenshot preparation before the first panel exists', async () => {
+  const h = await controller(); let reject;
+  h.prepare(() => new Promise((_, fail) => { reject = fail; }));
+  h.dispatch({ type: 'BEGIN_CAPTURE' }); await h.flush();
+  h.listeners.get('keydown')({ key: 'Escape' });
+  reject(Error('prepare failed')); await h.flush();
+  assert.equal(h.stats().opened, 0); assert.equal(h.stats().captureStarts, 0);
+});
+
+test('Escape dismisses a pending entry error before the first panel exists', async () => {
+  const h = await controller(), startedAt = h.tick(); h.tick();
+  h.listeners.get('keydown')({ key: 'Escape' });
+  const response = await h.response({ type: 'ENTRY_ERROR', expectedUrl: 'https://page.example/', error: { requestId: 'first-pending', startedAt, sourceKind: 'image', code: 'ENTRY_FAILED' } });
+  assert.equal(h.stats().opened, 0); assert.equal(response.suppressed, true);
+});
+
+test('iframe Escape cancels preparation before the first panel exists', async () => {
+  const h = await controller(); let reject;
+  h.prepare(() => new Promise((_, fail) => { reject = fail; }));
+  h.dispatch({ type: 'BEGIN_CAPTURE' }); await h.flush();
+  h.dispatch({ type: 'CLOSE_PANEL', at: h.tick() });
+  reject(Error('prepare failed')); await h.flush();
+  assert.equal(h.stats().opened, 0); assert.equal(h.stats().captureStarts, 0);
+});
+
+test('iframe Escape dismisses an initial pending entry error', async () => {
+  const h = await controller(), startedAt = h.tick();
+  h.dispatch({ type: 'CLOSE_PANEL', at: h.tick() });
+  const response = await h.response({ type: 'ENTRY_ERROR', expectedUrl: 'https://page.example/', error: { requestId: 'iframe-first', startedAt, sourceKind: 'image', code: 'ENTRY_FAILED' } });
+  assert.equal(h.stats().opened, 0); assert.equal(response.suppressed, true);
+});
+
+test('a stale iframe Escape does not cancel a newer first screenshot preparation', async () => {
+  const h = await controller(), at = h.tick(); h.tick(); let resolve;
+  h.prepare(() => new Promise(done => { resolve = done; }));
+  h.dispatch({ type: 'BEGIN_CAPTURE' }); await h.flush();
+  h.dispatch({ type: 'CLOSE_PANEL', at }); resolve({ allowed: true }); await h.flush();
+  assert.equal(h.stats().captureStarts, 1);
+});
+
+test('a late entry failure cannot cancel a newer screenshot selection', async () => {
+  const h = await controller(), startedAt = h.tick(); h.tick();
+  h.dispatch({ type: 'BEGIN_CAPTURE' }); await h.flush();
+  assert.equal(h.capture.active, true);
+  const response = await h.response({ type: 'ENTRY_ERROR', expectedUrl: 'https://page.example/', error: { requestId: 'older-before-capture', startedAt, sourceKind: 'image', code: 'ENTRY_FAILED' } });
+  assert.equal(h.capture.active, true); assert.equal(h.stats().opened, 0); assert.equal(response.suppressed, true);
+});
+
+test('switching restores the previous language on cancellation or failure and retries the failed target', async () => {
+  const h = await controller(); await h.open();
+  const deliver = (port, type, data, code) => port.receive({ type, data, code, requestId: port.payload.requestId });
+  const first = h.ports[0];
+  deliver(first, 'RECOGNIZED', { text: 'Hello', sourceLanguage: 'en', warnings: [] });
+  deliver(first, 'DONE', { sourceLanguage: 'en', targetLanguage: 'zh-CN', translation: '你好', outcome: 'translated' });
+  h.actions.language('ja'); await h.flush();
+  assert.equal(h.task.translation, '你好'); assert.equal(h.task.targetLanguage, 'zh-CN');
+  h.actions.cancel(); await h.flush();
+  assert.equal(h.task.state, 'ready'); assert.equal(h.task.switchCancelled, true);
+  assert.equal(h.task.targetLanguage, 'zh-CN'); assert.equal(h.task.explicitTarget, undefined);
+  deliver(h.ports[1], 'DONE', { targetLanguage: 'ja', translation: 'late' });
+  assert.equal(h.task.translation, '你好');
+  h.actions.language('fr'); await h.flush();
+  deliver(h.ports[2], 'ERROR', null, 'SERVICE');
+  assert.equal(h.task.failedTarget, 'fr'); assert.equal(h.task.targetLanguage, 'zh-CN'); assert.equal(h.task.translation, '你好');
+  h.actions.retry(); await h.flush();
+  const retry = h.ports[3];
+  assert.equal(retry.payload.targetLanguage, 'fr');
+  deliver(retry, 'PROGRESS', { targetLanguage: 'fr', translation: 'Bon' });
+  h.actions.cancel();
+  assert.equal(h.task.state, 'cancelled'); assert.equal(h.task.translation, 'Bon'); assert.equal(h.task.targetLanguage, 'fr');
+});
+
+test('successful reconfiguration offers a manual retry without replaying an old request', async () => {
+  const h = await controller(); await h.open();
+  const first = h.ports[0];
+  first.receive({ type: 'ERROR', code: 'AUTH', requestId: first.payload.requestId });
+  h.actions.retry(); await h.flush(); assert.equal(h.ports.length, 1);
+  h.dispatch({ type: 'STATUS_CHANGED', data: { enabled: true, configured: true, configRevision: 'revision-2' } });
+  await h.flush(); assert.equal(h.ports.length, 1); assert.equal(h.task.state, 'configured'); assert.equal(h.task.error, '');
+  h.actions.retry(); await h.flush(); assert.equal(h.ports.length, 2);
 });

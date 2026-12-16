@@ -20,10 +20,19 @@ export function cropBounds(rect, viewport, bitmap) {
   // Chrome captures the viewport including scrollbar gutters. Selection bounds exclude them.
   const width = viewport.captureWidth ?? viewport.width, height = viewport.captureHeight ?? viewport.height;
   if (![width, height].every(Number.isFinite) || width < viewport.width || height < viewport.height) fail('截图视口已变化，请重新框选。', 'CAPTURE_CHANGED');
-  const x = Math.floor(rect.x * bitmap.width / width);
-  const y = Math.floor(rect.y * bitmap.height / height);
-  const right = Math.min(bitmap.width, Math.ceil((rect.x + rect.width) * bitmap.width / width));
-  const bottom = Math.min(bitmap.height, Math.ceil((rect.y + rect.height) * bitmap.height / height));
+  // A single pixel ratio must describe both axes, allowing for rounded
+  // browser dimensions at fractional zoom and on high-DPI displays.
+  const sx = bitmap.width / width, sy = bitmap.height / height;
+  if (Math.abs(sx - sy) * Math.min(width, height) > 2 * Math.max(1, sx, sy)) {
+    fail('截图尺寸已变化，请重新框选。', 'CAPTURE_CHANGED');
+  }
+  // Chrome reports fractional visualViewport dimensions at page zoom.
+  // Snap sub-millipixel noise before rounding real partial pixels outward.
+  const edge = pixels => Math.abs(pixels - Math.round(pixels)) < 0.001 ? Math.round(pixels) : pixels;
+  const x = Math.floor(edge(rect.x * sx));
+  const y = Math.floor(edge(rect.y * sy));
+  const right = Math.min(bitmap.width, Math.ceil(edge((rect.x + rect.width) * sx)));
+  const bottom = Math.min(bitmap.height, Math.ceil(edge((rect.y + rect.height) * sy)));
   return { x, y, width: right - x, height: bottom - y };
 }
 

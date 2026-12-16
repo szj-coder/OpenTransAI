@@ -1,9 +1,12 @@
+import { errorResponse } from '/extension/lib/errors.js';
 import { createService } from '/extension/lib/service.js';
 import { DEFAULT_SETTINGS } from '/extension/lib/core.js';
 import { memoryStorage } from '/tests/memory-storage.js';
 const formattedSource = '# Product guide\n\nRead the **important** notes.\n\n## Steps\n\n3. Open the box\n7. Check all items\n\n| Item | Count | Note |\n| --- | ---: | --- |\n| A | 0 | |\n| B | 12 | Ready |\n\n```js\n  const total = 12;\n```\n\n<img src=x onerror=alert(1)> [link](https://example.test)';
 const formattedResult = '# 产品说明\n\n请阅读**重要**说明。\n\n## 操作步骤\n\n3. 打开包装\n7. 检查物品\n\n| 物品 | 数量 | 备注 |\n| --- | ---: | --- |\n| A | 0 | |\n| B | 12 | 就绪 |\n\n```js\n  const total = 12;\n```\n\n<img src=x onerror=alert(1)> [link](https://example.test)';
 const literalResult = '他说 "你好"。\n\n路径：C:\\temp\\file\n\n```json\n{"example":"原样保留"}\n```';
+const simplifiedSource = '请阅读说明。';
+const chineseEnglishTranslation = 'Please read the instructions.';
 const roots = [], attach = Element.prototype.attachShadow;
 Element.prototype.attachShadow = function(options) { const root = attach.call(this, options); roots.push(root); return root; };
 const delay = ms => new Promise(resolve => setTimeout(resolve, ms));
@@ -39,15 +42,16 @@ const service = createService(api, { fetchImpl: async (_url, options) => {
   if (state.scenario === 'auth') return new Response('{}', { status: 401 });
   if (isOCR) {
     const result = state.scenario === 'format' ? { text: formattedSource, sourceLanguage: 'en', warnings: [] } : state.scenario === 'format-same' ? { text: '# 已经是中文\n\n- 第一项', sourceLanguage: 'zh-CN', warnings: [] } : state.scenario === 'empty' ? { text: '', sourceLanguage: 'und', warnings: [] }
-      : { text: state.scenario === 'same' ? '你好世界' : state.scenario === 'long' ? 'Original line.\n'.repeat(300) : 'Stay curious. Keep exploring.', sourceLanguage: state.scenario === 'same' ? 'zh' : 'en', warnings: [] };
+      : { text: state.scenario === 'phrase' ? '用户 ID' : state.scenario === 'same' ? simplifiedSource : state.scenario === 'long' ? 'Original line.\n'.repeat(300) : 'Stay curious. Keep exploring.', sourceLanguage: ['phrase', 'same'].includes(state.scenario) ? 'zh-Hans' : 'en', warnings: [] };
+    if (state.scenario === 'max-output') result.text = '𠀀'.repeat(11_999) + '😀';
     const json = JSON.stringify(state.scenario === 'fenced-invalid' ? { text: 123, sourceLanguage: 'en', warnings: [] } : result);
     const content = state.scenario.startsWith('fenced') ? `\`\`\`json\n${json}\n\`\`\`` : json;
     return new Response(JSON.stringify({ choices: [{ finish_reason: 'stop', message: { content } }] }));
   }
   if (state.scenario === 'translate-error') return new Response('{}', { status: 500 });
   const prompt = body.messages[0].content;
-  const target = /translate (?:the text )?(?:to|into) (ja|fr|en|zh-CN)(?=[\s(.;]|$)/i.exec(prompt)?.[1] || 'zh-CN';
-  const translation = state.scenario === 'same' ? 'Hello world' : state.scenario === 'format-same' ? '# Already Chinese\n\n- First item' : state.scenario === 'literal' ? literalResult : state.scenario === 'format' ? formattedResult : state.scenario === 'long' ? '译文段落，保持阅读位置。\n'.repeat(400) : '保持好奇，继续探索。';
+  const target = /translate (?:the text )?(?:to|into) (ja|fr|en|zh-CN|zh-TW)(?=[\s(.;]|$)/i.exec(prompt)?.[1] || 'zh-CN';
+  const translation = state.scenario === 'max-output' ? '边𠀀'.repeat(50_000) : state.scenario === 'phrase' ? 'User ID' : state.scenario === 'same' ? chineseEnglishTranslation : state.scenario === 'format-same' ? '# Already Chinese\n\n- First item' : state.scenario === 'literal' ? literalResult : state.scenario === 'format' ? formattedResult : state.scenario === 'long' ? '译文段落，保持阅读位置。\n'.repeat(400) : '保持好奇，继续探索。';
   const plain = prompt.includes('Return ONLY the translated text');
   const result = plain ? translation : JSON.stringify({ sourceLanguage: 'en', targetLanguage: target, translation });
   const prefix = result.slice(0, Math.min(result.length - 1, plain ? (state.scenario === 'long' ? 1800 : 5) : result.indexOf('translation') + 20));
@@ -72,7 +76,7 @@ api.tabs.captureVisibleTab = async () => {
 };
 api.runtime.sendMessage = async message => {
   try { return { ok: true, data: await service.handle(message, sender) }; }
-  catch (error) { return { ok: false, error: error.message, code: error.code }; }
+  catch (error) { return { ok: false, ...errorResponse(error) }; }
 };
 api.runtime.connect = () => {
   const client = { name: 'translation', onMessage: event(), onDisconnect: event() };
@@ -83,7 +87,7 @@ api.runtime.connect = () => {
   client.disconnect = server.disconnect = () => { if (!disconnected) { disconnected = true; server.onDisconnect.fire(); client.onDisconnect.fire(); } };
   service.connect(server); return client;
 };
-window.imageFixtureFrame = { roots, api(frameId) { return { ...api, runtime: { ...api.runtime, onMessage: { addListener(fn) { listeners.push({ fn, frameId }); } }, sendMessage: async message => { try { return { ok: true, data: await service.handle(message, { ...sender, frameId, documentId: 'iframe-doc' }) }; } catch (error) { return { ok: false, error: error.message, code: error.code }; } } } }; } };
+window.imageFixtureFrame = { roots, api(frameId) { return { ...api, runtime: { ...api.runtime, onMessage: { addListener(fn) { listeners.push({ fn, frameId }); } }, sendMessage: async message => { try { return { ok: true, data: await service.handle(message, { ...sender, frameId, documentId: 'iframe-doc' }) }; } catch (error) { return { ok: false, ...errorResponse(error) }; } } } }; } };
 Object.defineProperty(window, 'chrome', { value: api, configurable: true });
 const samples = document.getElementById('samples');
 function makeImage(id, width, height, text) {
@@ -106,7 +110,7 @@ function hover(id) {
   img.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, clientX: r.left + r.width / 2, clientY: r.top + r.height / 2 }));
   return img;
 }
-async function until(fn, message = '等待状态超时') { const deadline = Date.now() + 4000; while (!fn()) { if (Date.now() > deadline) throw Error(message); await delay(20); } }
+async function until(fn, message = '等待状态超时') { const deadline = Date.now() + 4000; while (!fn()) { if (Date.now() > deadline) throw Error(message + ' · visibility=' + document.visibilityState + ' · busy=' + root()?.querySelector('.panel')?.getAttribute('aria-busy') + ' · status=' + root()?.querySelector('.status')?.textContent); await delay(20); } }
 const settled = () => until(() => root()?.querySelector('.panel').getAttribute('aria-busy') === 'false');
 async function chooseImage(img, { target = img, frameId = 0 } = {}) {
   const view = target.ownerDocument.defaultView;
@@ -177,8 +181,37 @@ document.getElementById('run-tests').onclick = async () => {
     assert(state.requests.length === n + 1, '无效字段进入了翻译请求');
     assert(root().querySelector('.error').textContent.includes('格式不完整'), '字段错误没有保留');
     assert(root().querySelector('.original').hidden && root().querySelector('[data-result]').textContent === '', '无效识别被发布');
-    state.scenario = 'fenced'; root().querySelector('[data-action="retry"]').click(); await delay(20); await settled();
+    const retry = root().querySelector('[data-action="retry"]');
+    assert(!retry.textContent && retry.querySelector('svg[aria-hidden="true"] path'), '重试未使用纯图标');
+    assert(retry.title === '重试' && retry.getAttribute('aria-label') === retry.title, '失败后未标明重试');
+    state.scenario = 'fenced'; retry.click(); await settled();
     assert(state.requests.length === n + 3 && root().querySelector('[data-result]').textContent.includes('保持好奇'), '失败重试未恢复识别和翻译');
+    assert(!retry.hidden && retry.querySelector('svg') && retry.title === '重译' && retry.getAttribute('aria-label') === retry.title, '成功后未切换为重译图标');
+    retry.click();
+    assert(retry.hidden && !root().querySelector('.cancel').hidden, '重译期间未切换为取消按钮');
+    await settled();
+    assert(!retry.hidden && state.requests.length === n + 4, '重译未复用识别结果');
+  });
+  await check('图片原文显示 12000 字、译文可复制 10 万字，旧剪贴板回调不影响新任务', async () => {
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    let written, finish;
+    try {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: {
+        writeText: value => new Promise(resolve => { written = value; finish = resolve; }),
+      } });
+      state.scenario = 'max-output'; await openImage();
+      assert(root().querySelector('summary').textContent === '原文 · 12000 字', '图片原文字数与识别上限不一致');
+      const copy = root().querySelector('.copy');
+      copy.click(); await until(() => finish);
+      assert(written === '边𠀀'.repeat(50_000), '剪贴板内容丢失或被截断');
+      close(); state.scenario = 'normal'; await openImage('small');
+      finish(); await delay(20);
+      assert(!copy.classList.contains('copied') && !root().querySelector('.announcement').textContent, '迟到的复制成功影响了新任务');
+      assert(root().querySelector('.translation').textContent.includes('保持好奇'), '旧任务覆盖了当前译文');
+    } finally {
+      finish?.();
+      if (descriptor) Object.defineProperty(navigator, 'clipboard', descriptor); else delete navigator.clipboard;
+    }
   });
   await check('图片原文与译文按标题、列表、表格和代码排版，复制不带标记', async () => {
     state.scenario = 'format'; await openImage(); const result = root().querySelector('[data-result]');
@@ -216,33 +249,120 @@ document.getElementById('run-tests').onclick = async () => {
     state.scenario = 'format'; await deliver({ type: 'OPEN_SOURCE', source: { kind: 'text', id: 'literal-markup', text: 'Hello' } }); await delay(20); await settled(); const result = root().querySelector('[data-result]'); assert(!result.querySelector('h2,table'), '划词意外解析排版标记'); assert(result.textContent.startsWith('# 产品说明'), `划词原样内容缺失：${root().querySelector('.error').textContent}`);
   });
   await check('A13 移出保留、点击网页关闭且不阻止页面事件', async () => { await openImage(); document.body.dispatchEvent(new PointerEvent('pointermove', { bubbles: true })); assert(!root().host.hidden, '移出关闭了浮窗'); let reached = false; const reachedPage = () => { reached = true; }; document.body.addEventListener('pointerdown', reachedPage, { once: true }); const allowed = document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true, cancelable: true })); assert(root().host.hidden, '点击网页未关闭浮窗'); assert(allowed && reached, '关闭阻止了页面事件'); });
-  await check('浮窗内部正文与操作不误关闭', async () => { await openImage(); for (const selector of ['.content', 'summary', 'select', '[data-action="expand"]', '[data-action="copy"]']) { root().querySelector(selector).dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true })); assert(!root().host.hidden, `内部 ${selector} 关闭了浮窗`); } root().querySelector('summary').click(); root().querySelector('[data-action="expand"]').click(); assert(root().querySelector('details').open && root().querySelector('.panel').classList.contains('expanded'), '内部操作失效'); });
+  await check('浮窗内部正文与操作不误关闭', async () => { await openImage(); for (const selector of ['.content', 'summary', 'select', '[data-action="pin"]', '[data-action="copy"]']) { root().querySelector(selector).dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, composed: true })); assert(!root().host.hidden, `内部 ${selector} 关闭了浮窗`); } root().querySelector('summary').click(); root().querySelector('[data-action="pin"]').click(); assert(root().querySelector('details').open && root().querySelector('[data-action="pin"]').getAttribute('aria-pressed') === 'true', '内部操作失效'); });
   await check('外部关闭不恢复旧焦点，显式关闭恢复原焦点', async () => { const input = document.getElementById('editable'); input.focus(); await openImage(); document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); assert(document.activeElement !== input, '外部点击恢复了旧输入框焦点'); input.focus(); await openImage(); root().querySelector('[data-action="close"]').click(); assert(document.activeElement === input, '显式关闭未恢复焦点'); });
   await check('A07/A08 重复选择同图只有一个任务，悬停另一图保留结果', async () => { state.latency = 200; const n = state.requests.length; await startImage(); await delay(40); await startImage(); await settled(); assert(state.requests.length - n === 2, `同图请求数 ${state.requests.length - n}`); hover('boundary'); await delay(360); assert(root().textContent.includes('保持好奇'), '悬停替换了结果'); });
+  await check('统一恢复动作：认证、权限错误只引导设置，断流可手动重试', async () => {
+    state.scenario = 'auth'; await openImage();
+    assert(root().querySelector('[data-action=retry]').hidden, '认证失败仍能重复提交');
+    assert(!root().querySelector('[data-action=settings]').hidden, '缺少设置恢复入口');
+    close(); state.scenario = 'normal'; state.permission = false;
+    try { await openImage(); assert(root().querySelector('[data-action=retry]').hidden && !root().querySelector('[data-action=settings]').hidden, '权限错误仍显示无效重试'); } finally { state.permission = true; }
+    close(); state.scenario = 'broken'; await openImage();
+    assert(!root().querySelector('[data-action=retry]').hidden && root().querySelector('.panel').getAttribute('aria-busy') === 'false', '断流未恢复重试或加载状态');
+    const copy = root().querySelector('.copy');
+    assert(copy.title === '复制已有内容' && copy.getAttribute('aria-label') === copy.title, '断流后复制图标未提示内容不完整');
+  });
   await check('A11 配置缺失不发请求', async () => { state.configured = false; const n = state.requests.length; await openImage(); assert(state.requests.length === n, '缺配置仍请求'); assert(root().textContent.includes('请先配置'), '无配置提示'); });
+  await check('未配置服务时可直接在本地转换简繁，保存配置后手动重试图片', async () => {
+    state.configured = false;
+    const before = state.requests.length;
+    await deliver({ type: 'OPEN_SOURCE', source: { kind: 'text', id: 'local-only', text: '头发和发展', languageHint: 'zh-CN' } });
+    await until(() => !root().querySelector('.traditional').hidden); await settled();
+    assert(!root().querySelector('.settings').hidden, '缺少配置入口');
+    root().querySelector('.traditional').click(); await settled();
+    assert(root().querySelector('.translation').textContent === '頭髮和發展', '本地简繁转换失败');
+    close(); await openImage(); state.configured = true;
+    await deliver({ type: 'STATUS_CHANGED', data: { enabled: true, configured: true, configRevision: 'updated' } });
+    assert(state.requests.length === before && !root().querySelector('.retry').hidden && root().querySelector('.settings').hidden, '配置变化后重放请求或未提供重试');
+    root().querySelector('.retry').click(); await settled();
+    assert(state.requests.length === before + 2 && root().querySelector('.error').hidden, '更新配置后手动重试失败');
+  });
   await check('A12 无文字不生成译文', async () => { state.scenario = 'empty'; const n = state.requests.length; await openImage(); assert(state.requests.length - n === 1, '无文字仍翻译'); assert(root().textContent.includes('未识别到'), '缺空结果状态'); });
   await check('A27 默认中文的中文图片自动转英语并复用结果', async () => {
     state.scenario = 'same'; const n = state.requests.length; await openImage();
     assert(state.requests.length === n + 2, '没有完成识别和英语翻译');
     assert(root().querySelector('select').value === 'en' && root().querySelector('[data-result]').lang === 'en', '目标语言未显示英语');
-    assert(root().querySelector('[data-result]').textContent === 'Hello world' && root().querySelector('.error').hidden, '只有提示没有英语译文');
+    assert(root().querySelector('[data-result]').textContent === chineseEnglishTranslation && root().querySelector('.error').hidden, '只有提示没有英语译文');
+    assert(root().querySelector('.copy-camel').hidden, '完整英文句子不应使用小驼峰操作');
     await openImage(); assert(state.requests.length === n + 2, '自动英语结果未复用');
   });
-  await check('A27 手动选择中文保留原文，重新打开同图恢复自动英语', async () => {
+  await check('英文译文仅提供小驼峰和原样复制，拒绝剪贴板时选中转换结果', async () => {
+    state.scenario = 'phrase'; await openImage();
+    const before = state.requests.length, writes = [];
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard'), command = document.execCommand;
+    const camel = root().querySelector('.copy-camel');
+    try {
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async text => writes.push(text) } });
+      const copies = root().querySelectorAll('.bottom [data-action^="copy"]:not([hidden])');
+      assert(copies.length === 2 && copies[0] === camel && copies[1].matches('.copy'), '英文复制操作与预期不符');
+      for (const [button, label, preview] of [[camel, '复制小驼峰', 'userId'], [root().querySelector('.copy'), '复制', '']]) {
+        assert(!button.textContent && button.querySelector('svg[aria-hidden="true"] path'), label + '未使用纯图标');
+        assert(button.getAttribute('aria-label') === label && button.title === (preview ? label + ' · ' + preview : label), label + '的无障碍名称或悬停提示错误');
+        button.click(); await Promise.resolve();
+      }
+      assert(writes.join('|') === 'userId|' + 'User ID', '复制内容错误');
+      assert(root().querySelector('[data-result]').textContent === 'User ID', '复制改变了显示的译文');
+      navigator.clipboard.writeText = async () => { throw Error('denied'); };
+      document.execCommand = () => false;
+      camel.click(); await until(() => root().querySelector('.copy-value'));
+      const input = root().querySelector('.copy-value');
+      assert(input.getAttribute('aria-label') === '复制小驼峰', '手动复制输入框缺少名称');
+      assert(input.value === writes[0] && input.selectionStart === 0 && input.selectionEnd === input.value.length, '未选中小驼峰结果');
+      assert(root().querySelector('.copy-note').textContent.includes('Ctrl/Cmd+C'), '缺少手动复制提示');
+      assert(state.requests.length === before, '复制额外调用了模型');
+      const select = root().querySelector('select'); select.value = 'zh-TW'; select.dispatchEvent(new Event('change'));
+      assert(camel.hidden && !root().querySelector('.copy-value'), '切换语言残留旧复制内容');
+      await settled();
+      assert(camel.hidden, '非英文显示了驼峰复制');
+    } finally {
+      document.execCommand = command;
+      if (descriptor) Object.defineProperty(navigator, 'clipboard', descriptor); else delete navigator.clipboard;
+    }
+  });
+  await check('A27 手动切换简繁零模型请求，重开恢复自动英语', async () => {
     state.scenario = 'same'; await openImage(); const n = state.requests.length;
     const select = root().querySelector('select'); select.value = 'zh-CN'; select.dispatchEvent(new Event('change')); await delay(20); await settled();
     assert(state.requests.length === n && root().textContent.includes('已是目标语言'), '手动同语言触发多余翻译');
-    assert(root().querySelector('[data-result]').textContent === '你好世界', '手动同语言未提供原文');
+    assert(root().querySelector('[data-result]').textContent === simplifiedSource, '手动同脚本未提供原文');
+    const copy = root().querySelector('.copy');
+    assert(copy.title === '复制原文' && copy.getAttribute('aria-label') === copy.title, '同语言复制图标未提示复制原文');
+    select.value = 'zh-TW'; select.dispatchEvent(new Event('change')); await delay(20); await settled();
+    assert(state.requests.length === n, '切换繁体应复用 OCR 并在本地转换');
+    const result = root().querySelector('[data-result]');
+    assert(result.lang === 'zh-TW' && result.textContent === '請閱讀說明。' && root().querySelector('.status').textContent === '本地简繁转换', '切换繁体未显示本地转换结果');
     await openImage(); assert(state.requests.length === n + 1, '重开图片未复用识别并恢复自动翻译');
-    assert(root().querySelector('select').value === 'en' && root().querySelector('[data-result]').textContent === 'Hello world', '手动选择污染自动结果');
+    assert(root().querySelector('select').value === 'en' && root().querySelector('[data-result]').textContent === chineseEnglishTranslation, '手动选择污染自动结果');
   });
   await check('A18 关闭后迟到响应不重开', async () => { state.latency = 300; await startImage(); await delay(40); close(); await delay(700); assert(root().host.hidden, '迟到响应重开'); });
   await check('外部点击取消正在翻译的任务，迟到响应不重开', async () => { state.latency = 300; await startImage(); await delay(40); const n = state.cancelled; document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); assert(root().host.hidden, '外部点击没有立即关闭'); await delay(700); assert(root().host.hidden && state.cancelled > n, '请求未取消或迟到响应重开'); });
   await check('A17 取消保留可恢复状态', async () => { state.latency = 300; await startImage(); await delay(40); root().querySelector('[data-action="cancel"]').click(); await delay(350); assert(root().textContent.includes('已取消'), '未保留取消状态'); });
-  await check('A14/A23 长内容单滚动区域、展开保留阅读位置', async () => { state.scenario = 'long'; await openImage(); root().querySelector('summary').click(); const body = root().querySelector('.content'); body.scrollTop = 80; const before = body.scrollTop; root().querySelector('[data-action="expand"]').click(); await delay(40); root().querySelector('[data-action="expand"]').click(); await delay(40); assert(body.scrollTop === before, '展开丢失阅读位置'); assert(root().querySelector('details').open, '展开丢失折叠状态'); assert(getComputedStyle(body).overflowY === 'auto', '正文不是单一滚动区'); });
+  await check('A14/A23 长内容单滚动区域、固定切换保留阅读位置', async () => { state.scenario = 'long'; await openImage(); root().querySelector('summary').click(); const body = root().querySelector('.content'); body.scrollTop = 80; const before = body.scrollTop; root().querySelector('[data-action="pin"]').click(); await delay(40); root().querySelector('[data-action="pin"]').click(); await delay(40); assert(body.scrollTop === before, '固定切换丢失阅读位置'); assert(root().querySelector('details').open, '固定切换丢失折叠状态'); assert(getComputedStyle(body).overflowY === 'auto', '正文不是单一滚动区'); });
   await check('A24 视口安全边界', async () => { await openImage(); const r = root().host.getBoundingClientRect(); assert(r.left >= 11 && r.top >= 11 && r.right <= document.documentElement.clientWidth - 11 && r.bottom <= innerHeight - 11, '越出安全边界'); });
   await check('A10 小图原生菜单翻译', async () => { await openImage('small'); assert(root().querySelector('[data-result]').textContent.includes('保持好奇'), '小图右键未翻译'); });
   await check('A16 切换目标语言只翻译已识别原文', async () => { await openImage(); const n = state.requests.length; const select = root().querySelector('select'); select.value = 'ja'; select.dispatchEvent(new Event('change')); await delay(20); await settled(); assert(state.requests.length === n + 1, '重复识别图片'); assert(!Array.isArray(state.requests.at(-1).messages[1].content), '发送了图片'); assert(root().querySelector('[data-result]').lang === 'ja', '目标语言未更新'); });
+  await check('切换到首段前保持旧语言与译文，取消后可复制，复制不覆盖任务状态', async () => {
+    await openImage();
+    const q = selector => root().querySelector(selector);
+    const select = q('select'), copy = q('.copy'), status = q('.status'), text = q('.translation').textContent;
+    for (const button of root().querySelectorAll('button:not([hidden])')) {
+      assert(!button.textContent && button.querySelector('svg') && button.title && button.getAttribute('aria-label'), '工具按钮未同时具备图标、悬停提示和无障碍名称');
+    }
+    state.latency = 300; select.value = 'ja'; select.dispatchEvent(new Event('change'));
+    assert(select.value === 'zh-CN' && q('.translation').textContent === text && copy.disabled, '新片段到达前替换了旧语言或允许误复制');
+    assert(status.textContent.includes('日语') && !q('.cancel').hidden && q('.retry').hidden, '切换状态有误');
+    q('.cancel').click(); await settled();
+    assert(select.value === 'zh-CN' && !copy.disabled && status.textContent === '已取消切换', '未恢复切换前状态');
+    const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard');
+    try {
+      let written;
+      Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async value => { written = value; } } });
+      copy.click(); await until(() => copy.classList.contains('copied'));
+      assert(written === text && status.textContent === '已取消切换', '复制覆盖了任务状态');
+      await until(() => !copy.classList.contains('copied'));
+      assert(status.textContent === '已取消切换', '复制反馈未复位');
+    } finally { if (descriptor) Object.defineProperty(navigator, 'clipboard', descriptor); else delete navigator.clipboard; }
+  });
   await check('A21 翻译失败重试复用原文', async () => { state.scenario = 'translate-error'; await openImage(); const n = state.requests.length; assert(root().textContent.includes('暂时不可用'), '错误状态缺失'); state.scenario = 'normal'; root().querySelector('[data-action="retry"]').click(); await delay(20); await settled(); assert(state.requests.length === n + 1, '重试重复OCR'); assert(root().querySelector('[data-result]').textContent.includes('保持好奇'), '未恢复'); });
   await check('A26 相同 URL 实际像素变化不命中旧结果', async () => { await openImage(); const n = state.requests.length; state.pixelVersion = 1; await openImage(); assert(state.requests.length === n + 2, '复用过期结果'); const before = state.requests.length; await openImage(); assert(state.requests.length === before, '相同像素未复用'); });
   await check('A20 框选取消恢复原任务', async () => { await openImage(); const before = root().querySelector('[data-result]').textContent, n = state.requests.length; await deliver({ type: 'BEGIN_CAPTURE' }); await until(() => roots.find(r => r.host.id === 'opentransai-capture')?.host.hidden === false); assert(root().host.hidden, '旧浮窗未隐藏'); document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true })); close(); await delay(30); assert(!root().host.hidden && root().querySelector('[data-result]').textContent === before, '未恢复旧任务'); assert(state.requests.length === n, '取消截图触发了AI'); });
@@ -258,6 +378,45 @@ document.getElementById('run-tests').onclick = async () => {
     assert(state.requests.length === requests, '后台重启后自动续跑旧任务');
   });
   await check('截图确认本地裁剪，只发送选区且隐藏全部插件界面', async () => { await openImage(); await deliver({ type: 'BEGIN_CAPTURE' }); const cr = () => roots.find(r => r.host.id === 'opentransai-capture'); await until(() => cr()?.host.hidden === false); const shade = cr().querySelector('.shade'); shade.setPointerCapture = shade.releasePointerCapture = () => {}; assert(cr().querySelector('[data-action="capture-confirm"]').disabled, '空选区可提交'); for (const [type,x,y] of [['pointerdown',50,60],['pointermove',150,140],['pointerup',150,140]]) shade.dispatchEvent(new PointerEvent(type,{clientX:x,clientY:y,pointerId:3,button:0,bubbles:true,composed:true})); cr().querySelector('[data-action="capture-confirm"]').click(); await until(() => !root().host.hidden); await settled(); assert(state.captureHidden, '截图包含插件UI'); assert(root().querySelector('[data-result]').textContent.includes('保持好奇'), '截图译文未显示'); const data = state.requests.filter(r => Array.isArray(r.messages?.[1]?.content)).at(-1).messages[1].content.find(part => part.type === 'image_url').image_url.url; const bitmap = await createImageBitmap(await (await fetch(data)).blob()); assert(bitmap.width === 200 && bitmap.height === 160, `裁剪尺寸错误 ${bitmap.width}x${bitmap.height}`); bitmap.close(); });
+  await check('截图仅在确认后裁剪，按 Enter 不会重复提交，重选取消恢复固定和阅读位置', async () => {
+    state.scenario = 'long';
+    const before = state.captures;
+    await deliver({ type: 'BEGIN_CAPTURE' });
+    const overlay = roots.find(r => r.host.id === 'opentransai-capture');
+    await until(() => !overlay.host.hidden);
+    const shade = overlay.querySelector('.shade');
+    const pointer = (target, type, x, y, pointerId = 1) => target.dispatchEvent(new PointerEvent(type,
+      { clientX: x, clientY: y, pointerId, button: 0, bubbles: true, composed: true }));
+    const enter = () => document.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    enter();
+    pointer(shade, 'pointerdown', 60, 100); pointer(shade, 'pointermove', 230, 175);
+    pointer(shade, 'pointerup', 255, 190);
+    const box = overlay.querySelector('.box');
+    pointer(box, 'pointerdown', 100, 140); pointer(shade, 'pointermove', 160, 180);
+    pointer(shade, 'pointerup', 260, 240, 2); pointer(shade, 'pointercancel', 160, 180);
+    assert(box.getBoundingClientRect().left === 60 && box.getBoundingClientRect().width === 195, '取消调整后没有恢复原选区');
+    const edge = overlay.querySelector('[data-handle=e]');
+    pointer(edge, 'pointerdown', 255, 145); pointer(shade, 'pointerup', 280, 145);
+    assert(state.captures === before, '确认之前就读取了页面');
+    enter(); enter();
+    await until(() => !root().host.hidden); await settled();
+    assert(state.captures === before + 1 && state.captureHidden, '重复截图或截到了浮层');
+    const ocr = state.requests.filter(r => Array.isArray(r.messages?.[1]?.content)).at(-1);
+    const data = ocr.messages[1].content.find(part => part.type === 'image_url').image_url.url;
+    const pixels = await createImageBitmap(await (await fetch(data)).blob());
+    assert(pixels.width === 440 && pixels.height === 180, '未按调整后的范围裁剪'); pixels.close();
+    const again = root().querySelector('.recapture'), pin = root().querySelector('.pin');
+    assert(!again.hidden && !again.textContent && again.getAttribute('aria-label') === '重新截图', '重新截图入口状态异常');
+    pin.click(); root().querySelector('summary').click();
+    const content = root().querySelector('.content'); content.scrollTop = 65;
+    const scroll = content.scrollTop, sent = state.requests.length;
+    again.focus(); again.click(); await until(() => !overlay.host.hidden);
+    assert(root().host.hidden && overlay.querySelector('.box').hidden, '旧选区或浮窗遮挡重新截图');
+    close(); await until(() => !root().host.hidden);
+    assert(root().activeElement === again && pin.getAttribute('aria-pressed') === 'true', '焦点或固定状态丢失');
+    assert(root().querySelector('details').open && scroll > 0 && content.scrollTop === scroll, '阅读位置丢失');
+    assert(state.requests.length === sent && state.captures === before + 1, '取消重选时意外重新请求');
+  });
   await check('A22 复制失败选中文本并提示手动复制', async () => { await openImage(); const descriptor = Object.getOwnPropertyDescriptor(navigator, 'clipboard'), command = document.execCommand; try { Object.defineProperty(navigator, 'clipboard', { configurable: true, value: { writeText: async () => { throw Error('denied'); } } }); document.execCommand = () => false; root().querySelector('[data-action="copy"]').click(); await delay(30); assert(root().querySelector('.copy-note').textContent.includes('Ctrl/Cmd+C') && !root().querySelector('.copy-note').hidden, '未提示手动复制'); assert(root().querySelector('.status').textContent !== '已复制', '误报复制成功'); } finally { document.execCommand = command; if (descriptor) Object.defineProperty(navigator, 'clipboard', descriptor); else delete navigator.clipboard; getSelection().removeAllRanges(); } });
   await check('A15 流式阅读停止跟随并可回到最新', async () => { state.scenario = 'long'; state.latency = 500; await startImage(); await until(() => root().querySelector('[data-result]').textContent.length > 100); const body = root().querySelector('.content'); body.scrollTop = 0; body.dispatchEvent(new Event('scroll')); assert(!root().querySelector('[data-action="latest"]').hidden, '没有回到最新'); const position = body.scrollTop; await delay(100); assert(body.scrollTop === position, '强制滚动'); root().querySelector('[data-action="latest"]').click(); assert(body.scrollTop > 0, '未回到最新'); await settled(); });
   await check('跨域已加载图片在显式触发后才交后台读取', async () => { const img = new Image(); img.width = 160; img.height = 160; img.src = `http://localhost:${location.port}/extension/icons/icon-128.png`; img.style.cssText = 'position:fixed;left:12px;top:12px'; document.body.append(img); try { await img.decode(); let tainted = false; const c = document.createElement('canvas'); c.width = c.height = 128; c.getContext('2d').drawImage(img,0,0); try { c.toDataURL(); } catch { tainted = true; } assert(tainted, '测试图片并非跨域'); const n = state.imageFetches; img.dispatchEvent(new MouseEvent('contextmenu', { bubbles:true })); assert(state.imageFetches === n, '非显式触发就读取'); await deliver({ type:'CONTEXT_IMAGE', url:img.src }); await delay(20); await settled(); assert(state.imageFetches === n+1, '未进入授权后台图片读取路径'); assert(root().querySelector('[data-result]').textContent.includes('保持好奇'), '跨域读取未完成'); } finally { img.remove(); } });
@@ -294,17 +453,27 @@ document.getElementById('run-tests').onclick = async () => {
   await check('A06 图片链接正常工作，右键翻译不触发链接', async () => { const img = document.getElementById('large'), anchor = document.createElement('a'); anchor.href = '#image-link'; let clicks = 0; anchor.addEventListener('click', event => { event.preventDefault(); clicks++; }); img.replaceWith(anchor); anchor.append(img); try { img.click(); assert(clicks === 1, '图片链接被插件拦截'); await openImage(); assert(clicks === 1, '右键翻译触发链接'); } finally { anchor.replaceWith(img); } });
   await check('iframe 图片共享顶层浮窗，点击 iframe 页面也关闭', async () => {
     const frame = document.createElement('iframe'); frame.src = '/tests/image-frame.html'; frame.style.cssText = 'position:fixed;left:12px;top:12px;width:400px;height:220px;z-index:20'; document.body.append(frame);
-    try { await until(() => frame.contentDocument?.getElementById('ready')); await chooseImage(frame.contentDocument.querySelector('img'), { frameId:2 }); await delay(20); await settled(); assert(roots.filter(r => r.host.id === 'opentransai-root').length === 1, 'iframe另建浮窗'); const b = root().host.getBoundingClientRect(); assert(Math.abs(b.top - 12) < 2 && Math.abs(b.right - (document.documentElement.clientWidth - 12)) < 2, 'iframe没有使用右上安全区域'); frame.contentDocument.body.dispatchEvent(new frame.contentWindow.PointerEvent('pointerdown', { bubbles: true })); await until(() => root().host.hidden); }
+    try {
+      await until(() => frame.contentDocument?.getElementById('ready'));
+      const img = frame.contentDocument.querySelector('img');
+      await chooseImage(img, { frameId: 2 }); await delay(20); await settled();
+      assert(roots.filter(r => r.host.id === 'opentransai-root').length === 1, 'iframe另建浮窗');
+      const b = root().host.getBoundingClientRect(), outer = frame.getBoundingClientRect(), inner = img.getBoundingClientRect();
+      const right = outer.left + frame.clientLeft + inner.right, top = outer.top + frame.clientTop + inner.top;
+      assert(Math.abs(b.left - right - 10) < 2 && Math.abs(b.top - top) < 2, '浮窗未对齐 iframe 中的图片');
+      frame.contentDocument.body.dispatchEvent(new frame.contentWindow.PointerEvent('pointerdown', { bubbles: true }));
+      await until(() => root().host.hidden);
+    }
     finally { frame.remove(); for (let i = listeners.length - 1; i >= 0; i--) if (listeners[i].frameId === 2) listeners.splice(i, 1); }
   });
-  await check('固定浮窗保留结果、展开状态和请求；取消固定恢复外点关闭', async () => {
+  await check('固定浮窗保留结果、原文折叠状态和请求；取消固定恢复外点关闭', async () => {
     await openImage(); const pin = root().querySelector('[data-action="pin"]');
     assert(pin, '缺少固定按钮'); pin.click();
     assert(pin.getAttribute('aria-pressed') === 'true', '固定状态未标记');
     const result = root().querySelector('[data-result]').textContent, count = state.requests.length;
-    root().querySelector('[data-action="expand"]').click();
+    root().querySelector('summary').click();
     document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles:true, composed:true }));
-    assert(!root().host.hidden && root().querySelector('.panel').classList.contains('expanded'), '固定后外部点击关闭浮窗');
+    assert(!root().host.hidden && root().querySelector('details').open, '固定后外部点击关闭浮窗');
     assert(root().querySelector('[data-result]').textContent === result && state.requests.length === count, '固定改变内容或发起请求');
     pin.click(); document.body.dispatchEvent(new PointerEvent('pointerdown', { bubbles:true }));
     assert(root().host.hidden, '取消固定未恢复关闭');
@@ -336,7 +505,7 @@ document.getElementById('run-tests').onclick = async () => {
     const load = async (scenario = '') => { await new Promise(resolve => { frame.onload = resolve; frame.src = '/preview/popup.html' + scenario; if (!frame.isConnected) document.body.append(frame); }); await until(() => field('fields') && !field('fields').disabled); };
     const set = (id, value, type = 'input') => { field(id).value = value; field(id).dispatchEvent(new frame.contentWindow.Event(type, { bubbles:true })); };
     try {
-      await load(); assert(field('default-language').options.length === 16, '默认语言不足16种');
+      await load(); assert(!field('settings-form').hidden, '新用户没有展开服务配置'); assert(field('default-language').options.length === 16, '默认语言不足16种');
       set('base-url', 'https://unfinished.'); set('model', ''); set('api-key', 'draft-fixture-key'); set('default-language', 'pt', 'change');
       await until(() => field('draft-notice')?.textContent.includes('暂存'));
       await load('?reload=1'); assert(field('base-url').value === 'https://unfinished.' && field('model').value === '', '不完整草稿没有恢复');
@@ -344,12 +513,15 @@ document.getElementById('run-tests').onclick = async () => {
       field('discard-draft').click(); await until(() => field('base-url').value === '');
       assert(field('api-key').value === '' && field('draft-state').hidden, '放弃修改未恢复保存配置');
       set('base-url', 'https://example.test/v1'); set('model', 'fixture-model'); set('api-key', 'draft-fixture-key'); set('default-language', 'pt', 'change');
+      await until(() => !field('default-language').disabled);
       field('test').click(); assert(field('discard-draft').disabled, '测试期间放弃修改仍可操作'); await until(() => field('notice').textContent.includes('连接成功'));
-      assert(field('notice').textContent.includes('尚未保存'), '测试成功未提示保存');
+      assert(!field('draft-state').hidden && field('draft-notice').textContent.includes('未保存'), '测试成功隐藏了未保存提示');
       assert(!JSON.parse(sessionStorage.getItem(keys[0]) || '{}').apiKey, '连接测试意外保存配置');
       field('save').click(); await until(() => frame.contentDocument.getElementById('popup-preview-closed'));
       await load('?reload=2'); assert(field('default-language').value === 'pt' && field('api-key').value === 'draft-fixture-key', '新增语言未持久化');
       assert(field('draft-state').hidden, '保存后仍恢复旧草稿');
+      assert(field('settings-form').hidden && field('service-name').textContent === 'fixture-model', '保存后没有折叠服务');
+      field('service-toggle').click();
       set('model', 'denied-model'); await until(() => field('draft-notice').textContent.includes('暂存'));
       await load('?scenario=permission-denied'); field('save').click(); await until(() => field('notice').textContent.includes('未获得'));
       await load('?reload=3'); assert(field('model').value === 'denied-model', '授权失败丢失草稿');
@@ -378,11 +550,12 @@ document.getElementById('run-tests').onclick = async () => {
         field(id).dispatchEvent(new frame.contentWindow.Event(type, { bubbles: true }));
       };
       assert(!field('fields').disabled, '配置未加载完成');
-      assert(!field('capture') && !field('capture-access'), '配置页仍保留截图按钮或权限区');
+      assert(field('provider').querySelector('option[value="openai"]').label === 'OpenAI', 'OpenAI 协议名称不正确');
+      assert(field('capture').hidden && !field('capture-access'), '独立设置页不能启动截图或申请全站权限');
       set('base-url', 'https://api.deepseek.com');
       set('model', 'demo-model');
       set('api-key', 'demo-key-not-valid');
-      set('default-language', 'ja', 'change');
+      set('default-language', 'ja', 'change'); await until(() => !field('default-language').disabled);
       assert(!field('thinking') && !field('thinking-hint'), '配置页仍保留思考模式');
       const retained = model => {
         assert(field('base-url').value === 'https://api.deepseek.com', '切换协议清空或替换了 API 地址');
@@ -415,14 +588,15 @@ document.getElementById('run-tests').onclick = async () => {
 // Layout checks use explicit image triggers so the fixture's offscreen samples do not affect hover tests.
 document.getElementById('run-layout').onclick = async () => {
   const lines = [], output = document.getElementById('layout-results');
+  output.textContent = ''; delete output.dataset.complete;
   const checkBounds = () => { const r = root().host.getBoundingClientRect(), v = OpenTransAIPage.viewport(); assert(r.left >= v.left + 11 && r.top >= v.top + 11 && r.right <= v.left + v.width - 11 && r.bottom <= v.top + v.height - 11, '浮窗越界'); return r; };
   try {
     close(); state.scenario = 'long'; state.latency = 30; state.configured = true;
     const img = document.getElementById('large'); img.dispatchEvent(new MouseEvent('contextmenu', { bubbles:true })); await deliver({ type:'CONTEXT_IMAGE', url:img.src }); await delay(20); await settled();
     const b = checkBounds(); assert(b.height <= OpenTransAIPage.viewport().height * .7 + 1 && b.width <= 440, '默认宽高不正确'); lines.push('PASS 默认浮窗安全区域与70%高度');
     root().querySelector('summary').click(); const content = root().querySelector('.content'); content.scrollTop = 60; const position = content.scrollTop;
-    root().querySelector('[data-action="expand"]').click(); await delay(50); const expanded = checkBounds(); assert(expanded.width <= 520 && root().querySelector('details').open, '展开宽度或折叠状态错误'); lines.push('PASS 展开520px阅读窗');
-    root().querySelector('[data-action="expand"]').click(); await delay(50); checkBounds(); assert(content.scrollTop === position && root().querySelector('details').open, '收起丢失阅读位置'); lines.push('PASS 收起保留阅读位置');
+    root().querySelector('[data-action="pin"]').click(); await delay(50); const pinned = checkBounds(); assert(pinned.width === b.width && pinned.height === b.height && root().querySelector('details').open, '固定改变尺寸或原文折叠状态'); lines.push('PASS 固定保留浮窗尺寸和原文状态');
+    root().querySelector('[data-action="pin"]').click(); await delay(50); checkBounds(); assert(content.scrollTop === position && root().querySelector('details').open, '取消固定丢失阅读位置'); lines.push('PASS 取消固定保留阅读位置');
     const before = root().host.getBoundingClientRect(); window.scrollBy(0,100); await delay(150); const after = root().host.getBoundingClientRect(); assert(before.x === after.x && before.y === after.y, '面板跟随页面滚动'); lines.push('PASS 打开后固定位置');
     const panel = root().querySelector('.panel'); assert(panel.scrollWidth <= panel.clientWidth + 2 && content.scrollWidth <= content.clientWidth + 2, '浮窗横向溢出'); lines.push('PASS 无横向溢出');
   } catch (e) { lines.push('FAIL ' + e.message); }

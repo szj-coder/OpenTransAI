@@ -1,8 +1,10 @@
-import { DEFAULT_SETTINGS, validateSettings, validateText, validateImage, parseRecognition, permissionOrigin, translate, recognizeImage, chooseTargetLanguage, sameLanguage, LANGUAGES } from './core.js';
+import { errorResponse, normalizeError } from './errors.js';
+import { DEFAULT_SETTINGS, validateSettings, validateText, validateImage, parseRecognition, permissionOrigin, translate, recognizeImage, chooseTargetLanguage, canReuseRecognizedText, LANGUAGES } from './core.js';
 import { createBrowserActions } from './browser-actions.js';
 import { createDiagnostics } from './diagnostics.js';
 import { createEntryErrors } from './entry-errors.js';
 import { createProgressSender } from './progress-sender.js';
+import { convertChineseText, detectChineseSelection, isChineseLanguage, isChineseTarget } from './chinese-script.js';
 
 export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
   const ready = api.storage.local.setAccessLevel({ accessLevel: 'TRUSTED_CONTEXTS' });
@@ -117,6 +119,10 @@ export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
       return { digest };
     }
     if (message.type === 'STATUS') return publicStatus(await read());
+    if (message.type === 'LOCAL_LANGUAGE') {
+      const text = validateText(message.text);
+      return { sourceLanguage: await detectChineseSelection(api.i18n, text, undefined, message.languageHint) };
+    }
     if (message.type === 'SETTINGS_GET') { requireTrusted(sender); return read(); }
     if (message.type === 'SETTINGS_EDIT') {
       requireTrusted(sender);
@@ -152,8 +158,18 @@ export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
       requireTrusted(sender);
       const settings = validateSettings(message.settings);
       await authorize(settings);
-      const saved = await updateSettings(current => ({ ...settings, enabled: current.enabled }), true);
+      const saved = await updateSettings(current => ({
+        ...settings, enabled: current.enabled,
+        defaultLanguage: message.keepLanguage ? current.defaultLanguage : settings.defaultLanguage,
+      }), true);
       return publicStatus(saved);
+    }
+    if (message.type === 'SET_DEFAULT_LANGUAGE') {
+      requireTrusted(sender);
+      const { defaultLanguage } = message;
+      if (typeof defaultLanguage !== 'string' || !Object.hasOwn(LANGUAGES, defaultLanguage)) throw new Error('无效语言。');
+      // Like the switch, this independent preference must not commit or invalidate a service draft.
+      return publicStatus(await updateSettings(current => ({ ...current, defaultLanguage })));
     }
     if (message.type === 'SET_ENABLED') {
       requireTrusted(sender);
@@ -182,7 +198,7 @@ export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
       if (result !== undefined) return result;
       throw new Error('不支持的请求。');
     }
-    if (message.type === 'TRANSLATE') validateText(message.text);
+    const text = message.type === 'TRANSLATE' ? validateText(message.text) : undefined;
     return runOperation(message, sender, async operationSignal => {
       operationSignal.addEventListener('abort', () => onCancelled?.(), { once: true });
       // Register before async storage/permission checks so CANCEL and newer requests
@@ -190,30 +206,55 @@ export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
       const settings = await read();
       context.settings = settings;
       context.configRevision = configRevision;
-      if (operationSignal.aborted) throw Object.assign(new Error('翻译已取消。'), { code: 'CANCELLED' });
+      const checkCancelled = () => {
+        if (operationSignal.aborted) throw Object.assign(new Error('翻译已取消。'), { code: 'CANCELLED' });
+      };
+      checkCancelled();
       if (!settings.enabled) throw Object.assign(new Error('翻译功能已关闭，请在扩展菜单中开启。'), { code: 'DISABLED' });
-      if (!publicStatus(settings).configured) throw Object.assign(new Error('请先配置翻译服务。'), { code: 'CONFIG' });
       if (message.configRevision && message.configRevision !== configRevision) throw Object.assign(new Error('服务配置已变化，请重试。'), { code: 'CONFIG_CHANGED' });
-      validateSettings(settings);
-      await authorize(settings);
-      if (operationSignal.aborted) throw Object.assign(new Error('翻译已取消。'), { code: 'CANCELLED' });
+      const authorizeModel = async () => {
+        if (!publicStatus(settings).configured) throw Object.assign(new Error('请先配置翻译服务。'), { code: 'CONFIG' });
+        validateSettings(settings);
+        await authorize(settings);
+        checkCancelled();
+      };
       const options = { fetchImpl, signal: operationSignal, onProgress, onPhase, onActivity, targetLanguage: message.targetLanguage };
-      if (message.type === 'TRANSLATE') return translate(message.text, settings, options);
+      if (message.type === 'TRANSLATE') {
+        const targetLanguage = message.targetLanguage;
+        if (isChineseTarget(targetLanguage)) {
+          const sourceLanguage = await detectChineseSelection(api.i18n, text, message.sourceLanguage, message.languageHint);
+          checkCancelled();
+          if (sourceLanguage) return { sourceLanguage, targetLanguage, translation: convertChineseText(text, targetLanguage), localConversion: true };
+        }
+        await authorizeModel();
+        return translate(text, settings, { ...options, selection: message.scope === undefined });
+      }
       let targetLanguage = message.targetLanguage || settings.defaultLanguage;
       if (!Object.hasOwn(LANGUAGES, targetLanguage)) throw new Error('无效目标语言。');
       let recognized;
       if (message.recognized) {
         recognized = parseRecognition(JSON.stringify(message.recognized));
       } else {
+        await authorizeModel();
         validateImage(message.image);
         onPhase?.('recognizing');
         recognized = await recognizeImage(message.image, settings, { fetchImpl, signal: operationSignal, onActivity });
       }
-      if (operationSignal.aborted) throw Object.assign(new Error('翻译已取消。'), { code: 'CANCELLED' });
+      checkCancelled();
+      const chineseSource = isChineseLanguage(recognized.sourceLanguage);
+      if (recognized.text && !message.targetLanguage) {
+        targetLanguage = chooseTargetLanguage(chineseSource ? 'zh' : recognized.sourceLanguage, settings.defaultLanguage);
+      }
+      const localConversion = isChineseTarget(targetLanguage) && chineseSource;
+      if (message.recognized && !localConversion) await authorizeModel();
       onRecognized?.(recognized);
+      checkCancelled();
       if (!recognized.text) return { ...recognized, targetLanguage, translation: '', outcome: 'empty' };
-      if (!message.targetLanguage) targetLanguage = chooseTargetLanguage(recognized.sourceLanguage, settings.defaultLanguage);
-      if (sameLanguage(recognized.sourceLanguage, targetLanguage)) return { ...recognized, targetLanguage, translation: recognized.text, outcome: 'same-language' };
+      if (localConversion) {
+        const translation = convertChineseText(recognized.text, targetLanguage);
+        if (translation !== recognized.text) return { ...recognized, targetLanguage, translation, outcome: 'translated', localConversion: true };
+      }
+      if (localConversion || canReuseRecognizedText(recognized.sourceLanguage, targetLanguage)) return { ...recognized, targetLanguage, translation: recognized.text, outcome: 'same-language' };
       onPhase?.('translating');
       const result = await translate(recognized.text, settings, { ...options, targetLanguage, sourceLanguage: recognized.sourceLanguage, imageLayout: true });
       return { ...result, text: recognized.text, warnings: recognized.warnings, outcome: 'translated' };
@@ -231,7 +272,7 @@ export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
           sourceKind: message.type === 'TEST' ? 'test' : message.type === 'TRANSLATE' ? 'text' : message.sourceKind,
           tabId: sender.tab?.id, configRevision: context.configRevision,
           provider: context.settings?.provider, model: context.settings?.model,
-          code: error.code || 'SERVICE', stage: ({ READ_SOURCE: 'image_read', CAPTURE_REGION: 'capture' }[message.type] || 'preparation'),
+          code: normalizeError(error).code, stage: ({ READ_SOURCE: 'image_read', CAPTURE_REGION: 'capture' }[message.type] || 'preparation'),
           step: 'validation', reason: ['READ_SOURCE', 'CAPTURE_REGION'].includes(message.type) ? 'operation_failed' : 'validation', elapsedMs: Date.now() - started,
           ...error.diagnostic,
         }, context.settings?.apiKey);
@@ -260,7 +301,7 @@ export function createService(api, { fetchImpl = globalThis.fetch } = {}) {
         onActivity: () => progress.activity(),
       }).then(
         data => { progress.flush(); post({ type: 'DONE', requestId: message.requestId, data }); },
-        error => { if (error.code !== 'CANCELLED' && !controller.signal.aborted) progress.flush(); post({ type: 'ERROR', requestId: message.requestId, error: error.message || '翻译失败，请重试。', code: error.code || 'SERVICE' }); },
+        error => { if (error.code !== 'CANCELLED' && !controller.signal.aborted) progress.flush(); post({ type: 'ERROR', requestId: message.requestId, ...errorResponse(error) }); },
       ).finally(() => { progress.stop(); closed = true; port.disconnect(); });
     });
   }

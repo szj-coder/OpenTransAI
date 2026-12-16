@@ -1,11 +1,13 @@
 (() => {
   if (globalThis.OpenTransAIPage) return;
   const A = globalThis.OpenTransAIPage = {};
+  const E = globalThis.OpenTransAIErrors;
+  A.normalizeError = E.normalizeError; A.errorRecovery = E.errorRecovery; A.errorFromResponse = E.fromResponse;
   // Reloading/disabling the extension leaves already-injected page listeners alive.
   // Retire that lifetime once; never reconnect an old page script to a new worker.
   let retired = false;
   const cleanup = new Set();
-  const contextError = () => Object.assign(new Error('扩展已更新或停用，请刷新网页后重试。'), { code: 'EXTENSION_CONTEXT' });
+  const contextError = () => E.toError({ code: 'EXTENSION_CONTEXT' });
   const retire = () => {
     if (retired) return;
     retired = true;
@@ -21,7 +23,7 @@
   A.onInvalidated = dispose => { if (retired) dispose(); else cleanup.add(dispose); };
   A.runtimeError = error => {
     if (/extension context invalidated/i.test(error?.message || '')) retire();
-    return A.alive() ? Object.assign(new Error('扩展连接已断开，请重试。'), { code: 'CONNECTION' }) : contextError();
+    return A.alive() ? E.toError(error, 'CONNECTION') : contextError();
   };
   A.getURL = path => {
     if (!A.alive()) return '';
@@ -57,6 +59,14 @@
     if (text !== undefined) node.textContent = text;
     return node;
   };
+  A.lineIcon = pathData => {
+    const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+    for (const [name, value] of Object.entries({ viewBox: '0 0 24 24', fill: 'none', stroke: 'currentColor', 'stroke-width': '1.8', 'stroke-linecap': 'round', 'stroke-linejoin': 'round', 'aria-hidden': 'true', focusable: 'false' })) svg.setAttribute(name, value);
+    const path = document.createElementNS(svg.namespaceURI, 'path');
+    path.setAttribute('d', pathData); svg.append(path);
+    return svg;
+  };
+  A.captureIcon = 'M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3M8 8.5v-1h8v1m-4-1v9m-2.25 0h4.5';
   A.button = (text, action, handler) => {
     const button = A.el('button', action, text); button.type = 'button'; button.dataset.action = action;
     A.listen(button, 'click', handler); return button;
@@ -67,7 +77,7 @@
     try { response = await chrome.runtime.sendMessage({ type, ...payload }); }
     catch (error) { throw A.runtimeError(error); }
     if (!A.alive()) throw contextError();
-    if (!response?.ok) throw Object.assign(new Error(response?.error || '操作失败，请重试。'), { code: response?.code || 'SERVICE' });
+    if (!response?.ok) throw E.fromResponse(response);
     return response.data;
   };
   A.viewport = () => {
@@ -75,6 +85,42 @@
     const captureWidth = (v?.width || innerWidth) + (v ? Math.max(0, innerWidth - document.documentElement.clientWidth) / (v.scale || 1) : 0);
     const captureHeight = (v?.height || innerHeight) + (v ? Math.max(0, innerHeight - document.documentElement.clientHeight) / (v.scale || 1) : 0);
     return { left: v?.offsetLeft || 0, top: v?.offsetTop || 0, width: Math.min(document.documentElement.clientWidth || innerWidth, v?.width || innerWidth), height: v?.height || innerHeight, scale: v?.scale || 1, captureWidth, captureHeight, scrollX, scrollY };
+  };
+  // Indexed WindowProxy references work across origins without reading a
+  // foreign document. Only collect a path on an explicit translation request.
+  A.framePath = () => {
+    const path = [];
+    try {
+      for (let child = window; child !== window.top; child = child.parent) {
+        const parent = child.parent;
+        if (!parent || child === parent) return null;
+        let index = 0;
+        while (index < parent.length && parent[index] !== child) index++;
+        if (index === parent.length) return null;
+        path.unshift(index);
+      }
+      return path;
+    } catch { return null; } // Frame detached or navigated.
+  };
+  // Only the direct parent can measure the frame's content origin. No page
+  // messages, selected text or image data are involved in this lookup.
+  A.frameGeometry = path => {
+    let parent = window.top;
+    for (let i = 0; i < path.length - 1; i++) parent = parent?.[path[i]];
+    if (parent !== window) return;
+    const child = window[path.at(-1)];
+    if (!child) return;
+    let frame = document.activeElement;
+    while (frame?.shadowRoot?.activeElement) frame = frame.shadowRoot.activeElement;
+    if (frame?.contentWindow !== child) frame = Array.from(document.querySelectorAll('iframe,frame')).find(node => node.contentWindow === child);
+    if (!frame?.offsetWidth || !frame.offsetHeight) return;
+    const rect = frame.getBoundingClientRect(), css = getComputedStyle(frame);
+    const scaleX = rect.width / frame.offsetWidth, scaleY = rect.height / frame.offsetHeight;
+    return {
+      left: rect.left + (frame.clientLeft + parseFloat(css.paddingLeft)) * scaleX,
+      top: rect.top + (frame.clientTop + parseFloat(css.paddingTop)) * scaleY,
+      scaleX, scaleY,
+    };
   };
   A.layer = (id, css) => {
     const host = A.el('div'); host.id = id; host.hidden = true; host.setAttribute('popover', 'manual');

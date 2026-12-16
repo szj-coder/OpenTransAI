@@ -17,6 +17,7 @@ async function harness() {
   document.removeEventListener = (type, listener) => listeners.set(type, (listeners.get(type) || []).filter(fn => fn !== listener));
   context.window.removeEventListener = document.removeEventListener;
   delete context.OpenTransAIPage;
+  vm.runInNewContext(await readFile(new URL('../extension/lib/errors-shared.js', import.meta.url), 'utf8'), context);
   vm.runInNewContext(await readFile(new URL('../extension/lib/page-shared.js', import.meta.url), 'utf8'), context);
   const { send: _send, ...widgets } = A;
   const shared = Object.assign(context.OpenTransAIPage, widgets);
@@ -160,4 +161,40 @@ test('late entry claim cannot revive the button after runtime invalidation', asy
   await h.tick(0); delete h.chrome.runtime.id;
   resolve({ ok: true, data: {} }); await pending;
   assert.equal(h.entries.layer.host.hidden, true); assert.equal(h.errors.length, 0);
+});
+
+for (const termination of ['hide', 'new selection', 'another frame', 'page scroll', 'runtime invalidation']) {
+  test(`late explicit selection failure is discarded after ${termination}`, async () => {
+    const h = await harness(), snapshot = { text: 'hello', anchor: { right: 60, bottom: 70 } };
+    await h.entries.selection(snapshot);
+    let reject;
+    const send = h.chrome.runtime.sendMessage;
+    h.chrome.runtime.sendMessage = message => message.type === 'TASK_OPEN'
+      ? new Promise((_resolve, fail) => { reject = fail; }) : send(message);
+    const button = h.entries.layer.surface.children.find(node => node.dataset.action === 'translate');
+    button.listeners.click({ preventDefault() {}, stopPropagation() {} });
+    assert.equal(typeof reject, 'function', 'the explicit task must already be pending');
+    if (termination === 'hide') h.entries.hide();
+    if (termination === 'new selection') await h.entries.selection({ ...snapshot, text: 'new selection' });
+    if (termination === 'another frame') h.entries.claim('another-frame');
+    if (termination === 'page scroll') h.dispatch('scroll', {});
+    if (termination === 'runtime invalidation') { delete h.chrome.runtime; h.A.alive(); }
+    reject(Error('The message port closed before a response was received.'));
+    await h.tick(0);
+    assert.equal(h.errors.length, 0, 'a retired selection must not ask the controller to reopen or overwrite an error panel');
+    if (termination === 'new selection') assert.equal(h.entries.layer.host.hidden, false, 'the replacement entry must stay visible');
+  });
+}
+
+test('a current explicit selection failure still reaches the error presenter once', async () => {
+  const h = await harness();
+  await h.entries.selection({ text: 'hello', anchor: { right: 60, bottom: 70 } });
+  const send = h.chrome.runtime.sendMessage;
+  h.chrome.runtime.sendMessage = message => message.type === 'TASK_OPEN'
+    ? Promise.resolve({ ok: false, code: 'DISABLED', error: '翻译功能已关闭。' }) : send(message);
+  const button = h.entries.layer.surface.children.find(node => node.dataset.action === 'translate');
+  button.listeners.click({ preventDefault() {}, stopPropagation() {} });
+  await h.tick(0);
+  assert.equal(h.errors.length, 1);
+  assert.equal(h.errors[0].code, 'DISABLED');
 });

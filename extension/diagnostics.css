@@ -5,3 +5,5 @@
 .diagnostic-entry summary{cursor:pointer;color:var(--accent);margin-top:10px;font-size:13px}.diagnostic-entry pre{white-space:pre-wrap;font-size:12px;margin:10px 0 0}
 #manual-copy{margin-top:20px}#copy-text{width:100%;min-height:220px;padding:12px;font:12px/1.6 monospace;color:inherit;background:var(--control);border:1px solid var(--input);border-radius:8px;resize:vertical}
 @media(max-width:480px){.diagnostics-page{padding:18px 12px}.diagnostic-entry{padding:12px}}
+.entry-heading{display:flex;align-items:center;justify-content:space-between;gap:8px}.entry-heading .meta{margin:0}
+.copy-entry{min-height:28px;flex:none;padding:3px 8px;font-size:12px}

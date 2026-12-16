@@ -12,6 +12,16 @@ const viewer = { id: 'test', url: 'chrome-extension://test/diagnostics.html' };
 const popup = { id: 'test', url: 'chrome-extension://test/popup.html' };
 const response = content => new Response(JSON.stringify({ choices: [{ message: { content }, finish_reason: 'stop' }] }));
 
+test('duplicate reports for one request and stage are recorded once; distinct attempts survive', async () => {
+  const values = {};
+  const storage = { get: async () => values, set: async next => Object.assign(values, next) };
+  const log = createDiagnostics(storage);
+  const failure = { operation: 'TRANSLATE', requestId: 'same', stage: 'translation', code: 'SERVICE', reason: 'network' };
+  await Promise.all([log.add(failure), log.add(failure)]);
+  await log.add({ ...failure, requestId: 'new-attempt' });
+  assert.equal((await log.list()).entries.length, 2);
+});
+
 test('OCR format errors describe content shape without retaining content or parser excerpts', async () => {
   for (const [raw, reason] of [[undefined, 'missing_content'], ['', 'empty_content'], ['```json\n{}', 'markdown_fence'], ['```json\n{}\n```', 'invalid_schema'], ['PRIVATE_KEY sensitive OCR', 'invalid_json'], ['{"text":123}', 'invalid_schema']]) {
     await assert.rejects(recognizeImage(image, settings, { fetchImpl: async () => response(raw) }), error => {
@@ -82,12 +92,12 @@ test('errors survive service restart and correlate with requests without exposin
 test('fenced OCR diagnostics classify the inner failure while retaining only safe metadata', async () => {
   for (const [content, reason] of [
     ['{"text":123,"sourceLanguage":"en","warnings":[],"PRIVATE_KEY":"private OCR"}', 'invalid_schema'],
-    ['{"text":"private OCR" "sourceLanguage":"en","warnings":[]}', 'invalid_json'],
+    ['{"text":"private OCR𠀀" "sourceLanguage":"en","warnings":[]}', 'invalid_json'],
   ]) {
     const raw = `\`\`\`json\n${content}\n\`\`\``;
     await assert.rejects(recognizeImage(image, settings, { fetchImpl: async () => response(raw) }), error => {
       assert.equal(error.diagnostic.reason, reason);
-      assert.equal(error.diagnostic.responseChars, raw.length);
+      assert.equal(error.diagnostic.responseChars, Array.from(raw).length);
       if (reason === 'invalid_schema') { assert.equal(error.diagnostic.textType, 'number'); assert.equal(error.diagnostic.fieldCount, 4); }
       assert.doesNotMatch(JSON.stringify(error.diagnostic), /PRIVATE_KEY|private OCR/);
       return error.code === 'FORMAT';
@@ -161,10 +171,11 @@ test('schema diagnostics expose only known field types and numeric parser locati
       return true;
     });
   }
-  const raw = '{"text":"private OCR" "sourceLanguage":"en"}';
+  const raw = '{"text":"private OCR😀" "sourceLanguage":"en"}';
   await assert.rejects(recognizeImage(image, settings, { fetchImpl: async () => response(raw) }), error => {
     assert.equal(error.diagnostic.reason, 'invalid_json');
-    assert.ok(Number.isInteger(error.diagnostic.jsonErrorOffset));
+    assert.equal(error.diagnostic.responseChars, Array.from(raw).length);
+    assert.equal(error.diagnostic.jsonErrorOffset, raw.indexOf('"sourceLanguage"'));
     assert.doesNotMatch(JSON.stringify(error.diagnostic), /private OCR/);
     return true;
   });

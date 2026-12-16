@@ -2,6 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
+const limits = await readFile(new URL('../extension/lib/text-limits.js', import.meta.url), 'utf8');
 const script = await readFile(new URL('../extension/lib/inline-progress.js', import.meta.url), 'utf8');
 function fixture() {
   let time = 0, id = 0, valid = true;
@@ -10,6 +11,7 @@ function fixture() {
     setTimeout(fn, delay) { const key = ++id; timers.set(key, { fn, at: time + delay }); return key; },
     clearTimeout(key) { timers.delete(key); },
   });
+  vm.runInContext(limits, context);
   vm.runInContext(script, context);
   const progress = context.OpenTransAIPage.createInlineProgress({ isCurrent: () => valid, render: text => paints.push({ text, at: time }) });
   return { progress, paints, timers, invalidate() { valid = false; }, advance(ms) {
@@ -30,6 +32,14 @@ test('first valid snapshot is immediate and later snapshots are deduplicated/coa
   assert.equal(f.timers.size, 1); f.advance(59); assert.equal(f.paints.length, 1);
   f.advance(1); assert.deepEqual(f.paints[1], { text: '你好，世界', at: 100 });
   f.progress.push('你好，世界'); f.advance(100); assert.equal(f.paints.length, 2);
+});
+test('inline snapshots accept 100,000 code points and discard oversized updates and completions', () => {
+  const f = fixture(), allowed = '𠀀'.repeat(100_000);
+  assert.equal(f.progress.push(allowed), true);
+  assert.equal(f.progress.push(allowed + '😀'), false);
+  f.progress.flush(allowed + 'x');
+  f.advance(150);
+  assert.deepEqual(f.paints, [{ text: allowed, at: 0 }]);
 });
 test('completion flush overrides queued preview and stopping prevents late writes', () => {
   const f = fixture(); f.progress.push('Partial'); f.advance(10); f.progress.push('Queued');

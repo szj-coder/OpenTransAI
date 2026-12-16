@@ -6,7 +6,7 @@
   A.createEntries = ({ suspended = () => false, onError = () => {} } = {}) => {
     const layer = A.layer('opentransai-entry', `.surface{display:flex;align-items:center;justify-content:center}.surface button{padding:0;position:relative;flex:none;background:transparent;box-shadow:none}.surface .translate{width:26px;height:26px;min-height:26px;padding:0;border:1px solid #d6e0f0;border-radius:6px;background:linear-gradient(140deg,#fff,#eef3ff);box-shadow:0 1px 3px #42578b14;overflow:hidden}.surface .translate:hover{background:linear-gradient(140deg,#f9fbff,#e2ebff);border-color:#b9cbea}.translate img{display:block;width:24px;height:24px}`);
     const tokens = new WeakMap(), sources = new Map();
-    let epoch = 0, owner = null, contextRef = null, textSnapshot = null;
+    let epoch = 0, owner = null, contextRef = null, textSnapshot = null, readSelection = null, settleTimer;
     const tokenFor = image => {
       let token = tokens.get(image);
       if (!token) {
@@ -16,15 +16,37 @@
       return token;
     };
     const hide = () => {
-      epoch++; owner = null; textSnapshot = null;
+      epoch++; owner = null; textSnapshot = null; readSelection = null;
+      clearTimeout(settleTimer);
       if (!layer.host.hidden) layer.hide();
     };
     const entryTarget = target => layer.host === target || layer.host.contains?.(target);
+    const open = source => {
+      const framePath = source.anchor && A.framePath();
+      return A.send('TASK_OPEN', framePath?.length
+        ? { ...source, framePath, startedAt: performance.timeOrigin + performance.now() } : source);
+    };
     const textButton = A.button('', 'translate', event => {
       event.preventDefault(); event.stopPropagation();
-      const snapshot = textSnapshot; hide();
-      if (snapshot) void A.send('TASK_OPEN', { sourceKind: 'text', text: snapshot.text, anchor: snapshot.anchor }).catch(onError);
+      // Re-read at activation even if a selectionchange event is still queued.
+      const snapshot = readSelection ? readSelection() : textSnapshot;
+      hide();
+      const version = epoch;
+      if (snapshot) void open({ sourceKind: 'text', ...snapshot }).catch(error => {
+        if (A.alive() && epoch === version) onError(error, snapshot.anchor);
+      });
     });
+    // Keep the source selection intact when focus would move to the button.
+    A.listen(textButton, 'mousedown', event => event.preventDefault());
+    const refreshSelection = () => {
+      if (!readSelection) return;
+      const next = readSelection();
+      if (!next) hide();
+      else if (next.text !== textSnapshot?.text) void selection(next, readSelection);
+    };
+    A.listen(document, 'selectionchange', refreshSelection, true);
+    A.listen(document, 'input', refreshSelection, true);
+    A.listen(document, 'focusin', refreshSelection, true);
     textButton.setAttribute('aria-label', 'OpenTransAI · 翻译选中文字'); textButton.title = 'OpenTransAI · 翻译选中文字';
     const brand = A.el('img'), iconUrl = A.getURL('icons/ai-translate-light.svg'); if (iconUrl) brand.src = iconUrl; brand.alt = ''; brand.setAttribute('aria-hidden', 'true');
     textButton.append(brand); layer.surface.append(textButton);
@@ -46,6 +68,33 @@
     A.listen(window, 'resize', scroll, { passive: true });
     A.listen(window.visualViewport, 'resize', scroll, { passive: true });
     A.listen(window.visualViewport, 'scroll', scroll, { passive: true });
+    async function selection(snapshot, read) {
+      hide();
+      if (!A.alive() || !snapshot?.text?.trim() || suspended()) return;
+      textSnapshot = snapshot; readSelection = read;
+      if (read) {
+        settleTimer = setTimeout(() => {
+          const current = read();
+          if (current) void showSelection(current);
+          else hide();
+        }, 150);
+      } else await showSelection(snapshot);
+    }
+    async function showSelection(snapshot) {
+      const version = epoch;
+      try {
+        const status = await A.send('STATUS'); if (!status?.enabled || epoch !== version || suspended()) return;
+        owner = A.uid(); const token = owner; const claim = await A.send('ENTRY_CLAIM', { token });
+        if (claim?.suppressed) { hide(); return; }
+        if (epoch !== version || owner !== token || suspended()) return;
+        const viewport = A.viewport();
+        const x = Math.max(viewport.left + 8, Math.min(snapshot.anchor.right, viewport.left + viewport.width - 40));
+        const below = snapshot.anchor.bottom + 8, bottom = viewport.top + viewport.height - 34;
+        const above = snapshot.anchor.top - 34;
+        const y = Math.max(viewport.top + 8, below <= bottom ? below : Math.min(bottom, above || bottom));
+        layer.move(x, y); layer.show();
+      } catch { if (epoch === version) hide(); /* Passive selection never opens an error panel. */ }
+    }
     return {
       layer, hide,
       claim(token) { if (owner !== token) hide(); },
@@ -56,7 +105,7 @@
           ? { sourceKind: 'image', token: tokenFor(image), url, anchor: box(image.getBoundingClientRect()) }
           : { sourceKind: 'image', token: A.uid(), url, anchor: null };
         hide();
-        await A.send('TASK_OPEN', source);
+        await open(source);
         return source;
       },
       async read(token, url) {
@@ -72,21 +121,7 @@
           return { code: error?.code === 'LIMIT' ? 'LIMIT' : 'READ', error: error?.code === 'LIMIT' ? '图片超过读取限制，请缩小范围。' : '无法读取这张图片，请重试或框选截图。' };
         }
       },
-      async selection(snapshot) {
-        hide(); if (!A.alive() || !snapshot?.text?.trim() || suspended()) return;
-        const version = epoch;
-        try {
-          const status = await A.send('STATUS'); if (!status?.enabled || epoch !== version || suspended()) return;
-          textSnapshot = { text: snapshot.text, anchor: { ...snapshot.anchor } };
-          owner = A.uid(); const token = owner; const claim = await A.send('ENTRY_CLAIM', { token });
-          if (claim?.suppressed) { hide(); return; }
-          if (epoch !== version || owner !== token || suspended()) return;
-          const viewport = A.viewport();
-          const x = Math.max(viewport.left + 8, Math.min(snapshot.anchor.right, viewport.left + viewport.width - 40));
-          const y = Math.max(viewport.top + 8, Math.min(snapshot.anchor.bottom + 8, viewport.top + viewport.height - 40));
-          layer.move(x, y); layer.show();
-        } catch { if (epoch === version) hide(); /* Passive selection never opens an error panel. */ }
-      },
+      selection,
     };
   };
 })();

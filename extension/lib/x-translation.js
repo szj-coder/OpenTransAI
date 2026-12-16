@@ -2,10 +2,16 @@
 (() => {
   const initialize = () => {
   const A = globalThis.OpenTransAIPage, E = globalThis.OpenTransAIErrors;
+  const { exceedsSourceLimit, translationErrorCode } = globalThis.OpenTransAITextLimits;
   if (!A?.createInlineProgress || !E || A.createXTranslation) return;
   const HOSTS = ['x.com', 'www.x.com', 'mobile.x.com', 'twitter.com', 'www.twitter.com', 'mobile.twitter.com'];
-  const TEXT = '[data-testid="tweetText"]';
-  const OWNER = 'article[data-testid="tweet"], [data-testid="quoteTweet"], [role="link"]';
+  const LEGACY_TEXT = '[data-testid="tweetText"]';
+  const QUOTE = '[data-testid="quoteTweet"], [data-slot="embedded-tweet-frame"], [data-tf-quote-card]';
+  // An embedded post stores its identity on the card around the inner article.
+  const POST = `article:not(:is(${QUOTE}) article), ${QUOTE}`;
+  // X uses the same prose classes in feeds and details, even when its auto-translation omits lang.
+  const TEXT = `${LEGACY_TEXT}, :is(${POST}) div[dir="auto"].whitespace-pre-wrap.letterforms-chirp.wrap-anywhere`;
+  const OWNER = `${POST}, [role="link"]`;
   const OWN = '[data-opentransai-x-entry], [data-opentransai-x-result], [data-opentransai-x-style]';
   const originalLabel = /^(显示原文|查看原文|顯示原文|檢視原文|show original|原文を表示|原文を見る|원문 보기|mostrar original|voir l[’']original|afficher l[’']original|original anzeigen|mostrar original|mostra originale|показать оригинал)$/i;
   const translateLabel = /^(显示翻译|查看翻译|翻译帖子|翻译推文|翻譯貼文|顯示翻譯|show translation|translate (?:post|tweet)|翻訳を表示|ポストを翻訳|ツイートを翻訳|번역 보기|게시물 번역|traducir (?:post|publicación)|mostrar traducción|voir la traduction|traduire le post|übersetzung anzeigen|post übersetzen|mostrar tradução|traduzir post|mostra traduzione|показать перевод)$/i;
@@ -50,6 +56,10 @@
   }
   function identity(body) {
     const owner = ownerOf(body);
+    const id = owner?.getAttribute('data-tf-tweet-id');
+    if (id) return id;
+    const href = owner?.getAttribute('data-href');
+    if (href?.includes('/status/')) return href;
     return [...(owner?.querySelectorAll('a[href*="/status/"]') || [])].find(link => ownerOf(link) === owner)?.getAttribute('href') || '';
   }
   function textOf(body) {
@@ -58,7 +68,7 @@
       if (node.nodeType !== 1 || owned(node)) return '';
       if (node.tagName === 'BR') return '\n';
       if (node.tagName === 'IMG') return node.getAttribute('alt') || '';
-      if (node !== body && (node.hidden || node.getAttribute('aria-hidden') === 'true')) return '';
+      if (node !== body && (node.hidden || node.getAttribute('aria-hidden') === 'true' || node.matches('button,[role="button"]'))) return '';
       return [...node.childNodes].map(visit).join('');
     };
     return visit(body).trim();
@@ -115,17 +125,7 @@
     }
     function render(record) {
       if (!alive(record)) return;
-      record.button.textContent = record.state === 'waiting' ? '取消翻译' : ['streaming', 'ready', 'incomplete'].includes(record.state) ? '显示原文' : record.state === 'error' ? '重试翻译' : 'AI 翻译';
-      record.button.title = `OpenTransAI · ${record.button.textContent}`;
-      record.button.setAttribute('aria-label', record.button.title);
-      record.button.disabled = false;
-      record.button.setAttribute('aria-busy', String(record.busy));
-      record.button.setAttribute('aria-pressed', String(['streaming', 'ready', 'incomplete'].includes(record.state)));
-      const notice = record.busy ? '翻译中…' : record.state === 'incomplete' ? `译文未完成 · ${record.error}` : record.error || '';
-      if (record.notice.textContent !== notice) record.notice.textContent = notice;
-      record.retry.hidden = record.state !== 'incomplete';
-      record.settings.hidden = !record.needsSettings;
-      record.result?.setAttribute('aria-busy', String(record.busy));
+      A.renderInlineState(record);
       record.host.hidden = !status?.enabled;
       place(record);
     }
@@ -135,9 +135,8 @@
       if (!alive(record)) return;
       if (!record.result) restore(record);
       record.state = record.result ? 'incomplete' : 'error';
-      const safe = E.normalizeError(error);
-      record.error = error?.code === 'X_ORIGINAL' ? '未能取得帖子原文，请先点击 X 的“显示原文”后重试。' : safe.message;
-      record.needsSettings = E.errorRecovery(safe.code, 'text').settings;
+      record.error = E.normalizeError(error);
+      if (error?.code === 'X_ORIGINAL') record.error = { code: 'X_ORIGINAL', message: '请先点击 X 的“显示原文”后重试。' };
       render(record);
     }
     function appendTranslation(record, result, translation) {
@@ -192,7 +191,10 @@
       const native = detected || (record.native?.isConnected && ownerOf(record.native) === record.owner ? record.native : null);
       record.native = native;
       const attribution = native ? null : attributionFor(record.body);
-      const parent = native?.parentElement || attribution;
+      const nativeRow = native?.parentElement;
+      let parent = nativeRow || attribution;
+      // The new row wraps the label and its action separately from the settings button.
+      if (nativeRow?.nextElementSibling?.matches('button[aria-haspopup="dialog"]')) parent = nativeRow.parentElement;
       const compactRow = parent && !parent.contains(record.body) && parent.querySelectorAll('button,[role="button"]').length <= 3 && !parent.querySelector(`${TEXT},time`);
       if (record.row && (!compactRow || record.row.node !== parent)) restoreRow(record);
       if (native || attribution) {
@@ -209,9 +211,8 @@
         if (record.host.nextElementSibling !== record.body) record.body.before(record.host);
         record.host.style.marginInlineStart = '0';
       }
-      // The host is the row's flex item; match X's negative margin here so the
-      // button and its text stay level with the native 22px translation control.
-      record.host.style.marginTop = native ? '-3px' : '0';
+      // The legacy 22px control used a negative margin. The new row centers its children.
+      record.host.style.marginTop = native && record.body.matches(LEGACY_TEXT) ? '-3px' : '0';
       // X sets the actionable label color on nested spans, not on the gray button.
       const reference = native || attribution || nativeReference;
       copyTypography(record.host, reference ? textReference(reference) : record.body);
@@ -256,11 +257,11 @@
     }
     async function toggle(record, retry = false) {
       if (!alive(record) || (retry && record.busy)) return;
-      if (!retry && ['waiting', 'streaming', 'ready', 'incomplete'].includes(record.state)) { cancel(record); restore(record); record.error = ''; record.needsSettings = false; render(record); return; }
+      if (!retry && ['waiting', 'streaming', 'ready', 'incomplete'].includes(record.state)) { cancel(record); restore(record); record.error = null; render(record); return; }
       const force = retry || record.state === 'error';
       cancel(record); restore(record); const version = record.version;
       const valid = () => alive(record) && version === record.version && (record.acquiring || textOf(record.body) === record.snapshot);
-      record.state = 'waiting'; record.busy = true; record.error = ''; record.needsSettings = false; render(record);
+      record.state = 'waiting'; record.busy = true; record.error = null; render(record);
       try {
         const current = await refreshStatus();
         if (!valid()) return;
@@ -269,7 +270,7 @@
         const text = await original(record, version);
         if (!valid()) return;
         if (!text) throw { code: 'FORMAT' };
-        if (text.length > 12000) throw { code: 'LIMIT' };
+        if (exceedsSourceLimit(text)) throw { code: 'LIMIT' };
         record.snapshot = text;
         const key = JSON.stringify([record.identity, text, current.defaultLanguage, current.configRevision]);
         if (!force && cache.has(key)) { const value = cache.get(key); remember(key, value); record.busy = false; record.state = 'ready'; show(record, value, true); return; }
@@ -283,8 +284,9 @@
           if (message.type === 'PROGRESS') { record.progress.push(message.data?.translation); }
           else if (message.type === 'DONE') {
             finished = true;
-            if (typeof message.data?.translation !== 'string' || !message.data.translation.trim() || message.data.translation.length > 100000) { fail(record, { code: 'FORMAT' }); return; }
-            const translation = message.data.translation;
+            const translation = message.data?.translation;
+            const code = translationErrorCode(translation);
+            if (code) { fail(record, { code }); return; }
             record.progress.flush(translation); cancel(record);
             if (!alive(record)) return;
             remember(key, translation); record.state = 'ready'; show(record, translation, true);
@@ -323,7 +325,7 @@
       settings.addEventListener('click', () => { if (alive(record)) void A.send('OPEN_SETTINGS').catch(error => fail(record, error)); });
       record.onNative = event => {
         const target = event.target?.closest?.('button,[role="button"]');
-        if (!record.acquiring && target && target === nativeFor(record.body)) { cancel(record); restore(record); record.error = ''; record.needsSettings = false; render(record); }
+        if (!record.acquiring && target && target === nativeFor(record.body)) { cancel(record); restore(record); record.error = null; render(record); }
       };
       owner.addEventListener('click', record.onNative, true); records.set(body, record); scan.link(record); render(record);
     }
@@ -336,9 +338,14 @@
       primeTypography([...affected].flatMap(record => [record.body, nativeFor(record.body)].filter(Boolean).map(node => node === record.body ? node : textReference(node))));
       for (const record of affected) {
         if (record.acquiring && record.owner.isConnected) continue;
-        if (!record.body.isConnected || !record.owner.isConnected || ownerOf(record.body) !== record.owner || identity(record.body) !== record.identity || !status?.enabled) { if (record.body.isConnected) scan.add(record.body); remove(record); continue; }
+        if (!record.body.isConnected || !record.body.matches(TEXT) || !record.owner.isConnected ||
+            ownerOf(record.body) !== record.owner || identity(record.body) !== record.identity || !status?.enabled) {
+          if (record.body.isConnected) scan.add(record.body);
+          remove(record);
+          continue;
+        }
         const text = textOf(record.body);
-        if (text !== record.snapshot) { cancel(record); restore(record); record.snapshot = text; record.error = ''; record.needsSettings = false; render(record); }
+        if (text !== record.snapshot) { cancel(record); restore(record); record.snapshot = text; record.error = null; render(record); }
         if (!text) { remove(record); continue; }
         place(record);
       }
@@ -383,7 +390,10 @@
         } else schedule(target);
       }
     });
-    observer.observe(document, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['lang', 'href', 'data-testid', 'aria-label'] });
+    observer.observe(document, {
+      childList: true, subtree: true, characterData: true, attributes: true,
+      attributeFilter: ['lang', 'href', 'data-testid', 'aria-label', 'dir', 'data-tf-tweet-id', 'data-href', 'data-slot', 'data-tf-quote-card'],
+    });
     const themeObserver = new MutationObserver(() => schedule());
     for (const node of [document.documentElement, document.body]) if (node) themeObserver.observe(node, { attributes: true, attributeFilter: ['class', 'style', 'data-theme'] });
     const receive = message => { if (!disposed && A.alive() && message.type === 'STATUS_CHANGED') { statusVersion++; applyStatus(message.data); } };

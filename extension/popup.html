@@ -9,20 +9,34 @@
   <link rel="stylesheet" href="ui.css">
 </head>
 <body class="popup-page">
-  <div id="translator-settings">
-  <main class="settings" aria-label="翻译插件配置">
+  <main class="settings" aria-label="翻译设置">
     <header class="heading">
-      <img class="mark" src="icons/ai-translate-light.svg" width="52" height="52" alt="">
-      <div><h1>翻译设置</h1><p>连接你的 AI 翻译服务</p></div>
-      <a class="diagnostics-link" href="diagnostics.html" target="_blank" rel="noopener">诊断日志</a>
+      <img class="mark" src="icons/ai-translate-light.svg" width="32" height="32" alt="">
+      <h1>OpenTransAI</h1>
+      <a class="diagnostics-link" href="diagnostics.html" target="_blank" rel="noopener" title="诊断日志" aria-label="诊断日志">
+        <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M14 3H6a2 2 0 0 0-2 2v14a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V9l-6-6Zm0 0v6h6M8 10h2m-2 4h8m-8 3h6"/></svg>
+      </a>
+      <input id="enabled" type="checkbox" class="toggle" role="switch" aria-label="启用翻译" title="启用翻译" disabled>
     </header>
-    <div class="toggle-row"><label for="enabled">翻译功能</label><input id="enabled" type="checkbox" class="toggle" role="switch" disabled></div>
-    <form id="settings-form">
+    <button id="capture" type="button" hidden disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M8 3H5a2 2 0 0 0-2 2v3m13-5h3a2 2 0 0 1 2 2v3M3 16v3a2 2 0 0 0 2 2h3m8 0h3a2 2 0 0 0 2-2v-3M8 8.5v-1h8v1m-4-1v9m-2.25 0h4.5"/></svg>
+      截图翻译
+    </button>
+    <label class="quick-row language" for="default-language">
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM3 12h18m-9-9c-5 4-5 14 0 18m0-18c5 4 5 14 0 18"/></svg>
+      默认语言
+      <span class="select-wrap"><select id="default-language" name="defaultLanguage" aria-label="默认语言" disabled></select></span>
+    </label>
+    <button type="button" class="quick-row" id="service-toggle" aria-expanded="false" aria-controls="settings-form" disabled>
+      <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M4 4h16a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm0 10h16a1 1 0 0 1 1 1v4a1 1 0 0 1-1 1H4a1 1 0 0 1-1-1v-4a1 1 0 0 1 1-1ZM6.5 7h.5m-.5 10h.5"/></svg>
+      AI 服务<span id="service-name" dir="auto"></span>
+    </button>
+    <form id="settings-form" hidden>
       <fieldset id="fields" disabled>
         <div class="field">
-          <label for="provider">协议类型</label>
+          <label for="provider">协议</label>
           <div class="select-wrap"><select id="provider" name="provider">
-            <option value="openai">OpenAI 兼容</option><option value="anthropic">Anthropic</option><option value="gemini">Google Gemini</option>
+            <option value="openai">OpenAI</option><option value="anthropic">Anthropic</option><option value="gemini">Google Gemini</option>
           </select></div>
         </div>
         <div class="field">
@@ -31,23 +45,26 @@
         </div>
         <div class="field">
           <label for="model">模型</label>
-          <input id="model" name="model" placeholder="填写 API 服务商提供的模型 ID" required autocomplete="off" spellcheck="false" maxlength="200">
-          <p class="field-hint">图片发送至此 API，由当前模型识别（需支持视觉）。连接测试仅验证文本翻译。</p>
+          <input id="model" name="model" placeholder="模型 ID" required autocomplete="off" spellcheck="false" maxlength="200">
         </div>
         <div class="field">
           <label for="api-key">API Key</label>
-          <div class="secret"><input id="api-key" name="apiKey" type="password" placeholder="输入 API Key" required autocomplete="off" spellcheck="false" maxlength="2000"><button id="reveal" class="reveal" type="button" aria-controls="api-key" aria-pressed="false">显示</button></div>
+          <div class="secret">
+            <input id="api-key" name="apiKey" type="password" placeholder="输入 API Key" required autocomplete="off" spellcheck="false" maxlength="2000">
+            <button id="reveal" class="reveal" type="button" title="显示 API Key" aria-label="显示 API Key" aria-controls="api-key" aria-pressed="false">
+              <svg viewBox="0 0 24 24" aria-hidden="true"><path d="M2 12s3-7 10-7 10 7 10 7-3 7-10 7S2 12 2 12Zm13 0a3 3 0 1 1-6 0 3 3 0 0 1 6 0Z"/><path class="slash" d="M3 3l18 18"/></svg>
+            </button>
+          </div>
         </div>
-        <div class="field">
-          <div class="language-label-row"><label for="default-language">默认语言</label><span id="language-hint">默认翻译为此语言</span></div>
-          <div class="select-wrap"><select id="default-language" name="defaultLanguage" aria-describedby="language-hint"></select></div>
-        </div>
-        <div class="actions"><button id="test" class="secondary" type="button">测试连接</button><button id="save" class="save" type="submit">保存配置</button></div>
+        <div class="actions"><button id="test" class="secondary" type="button">测试连接</button><button id="save" class="save" type="submit">保存</button></div>
       </fieldset>
-      <div class="feedback"><div class="feedback-copy"><p id="notice" class="notice" role="status" aria-live="polite"></p><div id="draft-state" hidden><span id="draft-notice" role="status"></span></div></div><button id="discard-draft" type="button" hidden>放弃修改</button></div>
     </form>
+    <div class="feedback" id="draft-state" hidden>
+      <span id="draft-notice" role="status"></span>
+      <button id="discard-draft" type="button">放弃修改</button>
+    </div>
+    <p id="notice" class="notice" role="status" aria-live="polite"></p>
   </main>
-  </div>
   <script type="module" src="popup.js"></script>
 </body>
 </html>

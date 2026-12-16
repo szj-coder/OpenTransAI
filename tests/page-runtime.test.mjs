@@ -3,10 +3,12 @@ import assert from 'node:assert/strict';
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 
+const errors = await readFile(new URL('../extension/lib/errors-shared.js', import.meta.url), 'utf8');
 const shared = await readFile(new URL('../extension/lib/page-shared.js', import.meta.url), 'utf8');
 function fixture() {
   const runtime = { id: 'test', getURL: path => `chrome-extension://test/${path}`, sendMessage: async () => ({ ok: true, data: { enabled: true } }) };
   const context = vm.createContext({ chrome: { runtime } });
+  vm.runInContext(errors, context);
   vm.runInContext(shared, context);
   return { A: context.OpenTransAIPage, runtime, context };
 }
@@ -51,7 +53,7 @@ test('ordinary transport failures and service errors retain retries and original
   runtime.sendMessage = async () => { throw Error('Could not establish connection. Receiving end does not exist.'); };
   await assert.rejects(A.send('STATUS'), { code: 'CONNECTION' }); assert.equal(A.alive(), true);
   runtime.sendMessage = async () => ({ ok: false, code: 'AUTH', error: '配置错误' });
-  await assert.rejects(A.send('STATUS'), { code: 'AUTH', message: '配置错误' }); assert.equal(A.alive(), true);
+  await assert.rejects(A.send('STATUS'), { code: 'AUTH', message: 'API Key 无效或没有模型访问权限，请检查设置。' }); assert.equal(A.alive(), true);
   runtime.sendMessage = async () => ({ ok: true, data: { enabled: true } });
   assert.equal((await A.send('STATUS')).enabled, true);
 });

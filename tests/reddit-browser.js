@@ -15,8 +15,8 @@ const api = { runtime: { id: 'reddit-fixture', getURL: p => '/extension/' + p,
   },
 } };
 Object.defineProperty(window, 'chrome', { value: api, configurable: true });
-await import('/extension/lib/errors-shared.js'); await import('/extension/lib/page-shared.js'); await import('/extension/lib/inline-progress.js'); await import('/extension/lib/inline-scan.js'); await import('/extension/lib/reddit-translation.js');
-const { registerInlineProgressTests, createInlineProgressDemo } = await import('/tests/inline-progress-browser.js');
+await import('/extension/lib/errors-shared.js'); await import('/extension/lib/text-limits.js'); await import('/extension/lib/page-shared.js'); await import('/extension/lib/inline-progress.js'); await import('/extension/lib/inline-scan.js'); await import('/extension/lib/reddit-translation.js');
+const { registerInlineProgressTests, createInlineProgressDemo, waitForInlineEntries } = await import('/tests/inline-progress-browser.js');
 const demo = createInlineProgressDemo();
 // Real Shreddit renders light DOM through named slots inside its shadow root.
 customElements.define('shreddit-post', class extends HTMLElement {
@@ -56,10 +56,13 @@ const entry = source => {
 };
 const button = source => entry(source)?.shadowRoot.querySelector('button');
 const result = source => entry(source)?.nextElementSibling?.matches('[data-opentransai-reddit-result]') ? entry(source).nextElementSibling : null;
-async function reset(nodes = [post()]) {
+async function reset(nodes = [post()], postsWithText = nodes) {
   instance?.dispose(); demo.reset(); status = { enabled: true, configured: true, defaultLanguage: 'zh-CN', configRevision: 'one' };
   posts.replaceChildren(...nodes); ports.length = 0; messages.length = 0;
-  instance = OpenTransAIPage.createRedditTranslation(); await delay(100); return nodes;
+  instance = OpenTransAIPage.createRedditTranslation();
+  if (postsWithText.length) await waitForInlineEntries(postsWithText, '[data-opentransai-reddit-entry]');
+  else await delay(100);
+  return nodes;
 }
 const tests = [], test = (name, fn) => tests.push({ name, fn });
 test('Shreddit 标题、正文、评论各有一个可见入口，slot 不重复', async () => {
@@ -139,7 +142,7 @@ test('图片帖子独立媒体区不受标题翻译影响，只有图片的正�
   const a = post(), c = comment(), source = body(a), reply = body(c);
   source.innerHTML = reply.innerHTML = '<p><img src="/extension/icons/icon-128.png" width="128" height="128" alt="Do not translate this image"></p>';
   const separate = document.createElement('div'); separate.slot = 'post-media-container'; separate.innerHTML = '<img src="/extension/icons/icon-48.png" width="48" height="48">'; a.append(separate);
-  const media = separate.firstChild; await reset([a, c]);
+  const media = separate.firstChild; await reset([a, c], [a]);
   check(!entry(source) && !entry(reply) && button(title(a)), '纯图片内容按 alt 创建翻译入口');
   button(title(a)).click(); await delay(40); ports[0].done('图片帖标题'); await delay(60);
   check(media === separate.firstChild && media.isConnected && mediaVisible(source) && mediaVisible(reply) && separate.getBoundingClientRect().height > 0, '标题翻译影响了独立图片区');
@@ -223,7 +226,8 @@ test('空结果、超长文本和未配置状态均保留原文', async () => {
   await reset([a]); notify({ configured: false }); await delay(50); button(title(a)).click(); await delay(40); check(ports.length === 0 && !title(a).hidden, '未配置仍发请求');
 });
 test('动态追加帖子与评论、重建正文后仍只挂载一次', async () => {
-  await reset([]); const a = post(), c = comment(); posts.append(a, c); await delay(80);
+  await reset([]); const a = post(), c = comment(); posts.append(a, c);
+  await waitForInlineEntries([a, c], '[data-opentransai-reddit-entry]');
   const replacement = body(a).cloneNode(true); body(a).replaceWith(replacement); await delay(80);
   check(button(title(a)) && button(replacement) && button(body(c)) && a.querySelectorAll('[data-opentransai-reddit-entry]').length === 2, '动态加载入口错误');
   entry(replacement).remove(); await delay(80); check(button(replacement), 'Reddit 移除入口后没有恢复');

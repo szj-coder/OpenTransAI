@@ -1,3 +1,4 @@
+import { errorResponse } from '/extension/lib/errors.js';
 // Browser-only test fixture. Production popup.js never imports this adapter.
 import { DEFAULT_SETTINGS } from '/extension/lib/core.js';
 import { createService } from '/extension/lib/service.js';
@@ -33,6 +34,17 @@ banner.textContent = '界面测试预览 · 请勿填写真实 Key · 连接测�
 banner.style.cssText = 'position:fixed;right:12px;bottom:8px;z-index:-1;font:11px/1.6 system-ui;color:#69707e;margin:0;';
 document.body.prepend(banner);
 const scenario = new URLSearchParams(location.search).get('scenario');
+const toolbar = ['toolbar', 'restricted'].includes(scenario);
+if (toolbar) {
+  const tab = { id: 7, windowId: 1, active: true, url: scenario === 'restricted' ? 'chrome://settings/' : 'https://example.test/' };
+  settingsApi.tabs = {
+    get: async () => tab, query: async () => [tab],
+    sendMessage: async (id, message, options) => {
+      if (message.type === 'BEGIN_CAPTURE' && options?.frameId === 0) document.body.dataset.captureTab = String(id);
+      return { ok: true };
+    },
+  };
+}
 let entryPreviewReady;
 if (new URLSearchParams(location.search).has('entryError')) {
   const tab = { id: 7, windowId: 1, active: true, url: 'chrome://settings/' };
@@ -54,7 +66,8 @@ if (location.pathname.endsWith('/diagnostics.html')) {
   };
   const service = createService(api, { fetchImpl: async () => new Response(JSON.stringify({ choices: [{ message: { content: '```json\n{}\n```' } }] })) });
   diagnosticsReady = (async () => {
-    if (scenario !== 'diagnostics-empty') await service.handle({ type: 'TRANSLATE_IMAGE', requestId: 'fixture-request', sourceKind: 'image', image: { dataUrl: 'data:image/png;base64,eA==', width: 1, height: 1 } }, { id: 'preview-only', tab: { id: 1 } }).catch(() => {});
+    const count = scenario === 'diagnostics-empty' ? 0 : scenario === 'diagnostics-multiple' ? 2 : 1;
+    for (let i = 0; i < count; i++) await service.handle({ type: 'TRANSLATE_IMAGE', requestId: 'fixture-request-' + i, sourceKind: 'image', image: { dataUrl: 'data:image/png;base64,eA==', width: 1, height: 1 } }, { id: 'preview-only', tab: { id: 1 } }).catch(() => {});
     return message => {
       if (scenario === 'diagnostics-error') throw Error('simulated storage failure');
       return service.handle(message, { id: 'preview-only', url: api.runtime.getURL('diagnostics.html') });
@@ -80,8 +93,9 @@ Object.defineProperty(window, 'chrome', { value: {
   },
   permissions: { request: async () => scenario !== 'permission-denied', contains: async () => false, remove: async () => true },
   tabs: {
-    query: async () => [],
-    getCurrent: async () => scenario === 'toolbar' ? undefined : { id: 1, windowId: 1 },
+    query: (...args) => settingsApi.tabs.query(...args),
+    sendMessage: (...args) => settingsApi.tabs.sendMessage(...args),
+    getCurrent: async () => toolbar ? undefined : { id: 1, windowId: 1 },
     create: async ({ url }) => { location.href = url; },
   },
   runtime: {
@@ -96,10 +110,10 @@ Object.defineProperty(window, 'chrome', { value: {
         try { return { ok: true, data: await (await diagnosticsReady)(message) }; }
         catch { return { ok: false, error: '模拟读取失败' }; }
       }
-      if (['SETTINGS_GET', 'SETTINGS_EDIT', 'SETTINGS_DRAFT_SAVE', 'SETTINGS_SAVE', 'STATUS', 'SET_ENABLED', 'TEST'].includes(message.type)) {
+      if (['SETTINGS_GET', 'SETTINGS_EDIT', 'SETTINGS_DRAFT_SAVE', 'SETTINGS_SAVE', 'STATUS', 'SET_ENABLED', 'SET_DEFAULT_LANGUAGE', 'START_CAPTURE', 'TEST'].includes(message.type)) {
         if (scenario === 'save-error' && message.type === 'SETTINGS_SAVE') return { ok: false, error: '模拟保存失败，请重试。' };
         try { return { ok: true, data: await settingsService.handle(message, { id: 'preview-only', url: settingsApi.runtime.getURL('popup.html') }) }; }
-        catch (error) { return { ok: false, error: error.message }; }
+        catch (error) { return { ok: false, ...errorResponse(error) }; }
       }
       return { ok: false, error: 'Unsupported test message' };
     },

@@ -43,6 +43,7 @@ for (const [path, trigger] of cases) test(path, async ({ page, preview }, info) 
     for (const size of [{ width: 1280, height: 900 }, { width: 360, height: 640 }]) {
       await page.setViewportSize(size);
       await page.locator('#run-layout').click();
+      await expect(page.locator('#layout-results')).toHaveAttribute('data-complete', 'true');
       await expect(page.locator('#layout-results')).toContainText('PASS');
       expect(await page.locator('#layout-results').textContent()).not.toContain('FAIL');
       await page.screenshot({ path: info.outputPath(`layout-${size.width}.png`) });
@@ -105,4 +106,98 @@ test('X button geometry, hover and keyboard focus', async ({ page, preview }, in
   }
   expect(errors).toEqual([]);
   await info.attach('x-button-measurements', { body: JSON.stringify(measurements, null, 2), contentType: 'application/json' });
+});
+
+test('toolbar separates instant settings and drafts, then starts capture on the active page', async ({ page, preview }) => {
+  await page.goto(preview + '/preview/popup.html?scenario=toolbar');
+  const capture = page.locator('#capture'), form = page.locator('#settings-form');
+  await expect(capture).toBeEnabled(); await expect(form).toBeVisible();
+  await capture.click(); await expect(page.locator('#notice')).toContainText('请先保存');
+  await page.locator('#base-url').fill('https://api.example.test/v1');
+  await page.locator('#model').fill('saved-model'); await page.locator('#api-key').fill('fixture-only-key');
+  await page.locator('#save').click(); await expect(page.locator('#popup-preview-closed')).toBeVisible();
+  await page.reload();
+  await expect(page.locator('#service-name')).toHaveText('saved-model'); await expect(form).toBeHidden();
+  await page.locator('#enabled').uncheck(); await expect(capture).toBeDisabled();
+  await page.locator('#enabled').check(); await expect(capture).toBeEnabled();
+  await page.locator('#service-toggle').click();
+  await page.locator('#model').fill('unsaved-model');
+  await page.locator('#default-language').selectOption('ja'); await expect(page.locator('#default-language')).toBeEnabled();
+  await page.reload(); await expect(form).toBeVisible();
+  await expect(page.locator('#default-language')).toHaveValue('ja'); await expect(page.locator('#model')).toHaveValue('unsaved-model');
+  await page.locator('#discard-draft').click(); await expect(page.locator('#model')).toHaveValue('saved-model');
+  await page.locator('#service-toggle').click(); await expect(form).toBeHidden();
+  await capture.click();
+  await expect(page.locator('body')).toHaveAttribute('data-capture-tab', '7');
+  await expect(page.locator('#popup-preview-closed')).toBeVisible();
+  await page.goto(preview + '/preview/popup.html?scenario=restricted');
+  await expect(capture).toBeVisible(); await expect(capture).toBeDisabled();
+  await page.goto(preview + '/preview/popup.html?scenario=standalone');
+  await expect(page.locator('#service-toggle')).toBeEnabled(); await expect(capture).toBeHidden();
+});
+
+test('diagnostics copy one or all, confirm clear, and select only requested content on clipboard failure', async ({ page, preview }) => {
+  await page.goto(preview + '/preview/diagnostics.html?scenario=diagnostics-multiple');
+  const entries = page.locator('.diagnostic-entry');
+  await expect(entries).toHaveCount(2);
+  await entries.first().locator('.copy-entry').click();
+  await expect(page.locator('body')).toHaveAttribute('data-copied-entry-count', '1');
+  await page.locator('#copy').click();
+  await expect(page.locator('body')).toHaveAttribute('data-copied-entry-count', '2');
+  page.once('dialog', dialog => dialog.dismiss());
+  await page.locator('#clear').click(); await expect(entries).toHaveCount(2);
+  page.once('dialog', dialog => dialog.accept());
+  await page.locator('#clear').click(); await expect(entries).toHaveCount(0);
+  await expect(page.locator('#clear')).toBeDisabled();
+  await page.goto(preview + '/preview/diagnostics.html?scenario=diagnostics-copy-fail');
+  await page.locator('.copy-entry').click();
+  const data = await page.locator('#copy-text').evaluate(el => el.value.slice(el.selectionStart, el.selectionEnd));
+  expect(JSON.parse(data).entries).toHaveLength(1); expect(data).not.toContain('fixture-key');
+});
+
+test('boundary: a maximum-length service draft survives rapid edits, collapse and denied access without changing live settings', async ({ page, preview }) => {
+  await page.setViewportSize({ width: 320, height: 480 });
+  await page.goto(preview + '/preview/popup.html?scenario=permission-denied');
+  const key = page.locator('#api-key'), toggle = page.locator('#service-toggle'), model = page.locator('#model');
+  const sampleKey = 'fixture-'.padEnd(2000, 'k'), sampleModel = 'model-'.padEnd(200, 'x');
+  await page.locator('#base-url').fill('https://example.test/v1');
+  await key.fill(sampleKey);
+  await model.evaluate((field, value) => {
+    for (let index = 1; index <= value.length; index++) {
+      field.value = value.slice(0, index); field.dispatchEvent(new Event('input', { bubbles: true }));
+    }
+  }, sampleModel);
+  await expect(page.locator('#draft-notice')).toContainText('已暂存');
+  await page.locator('#reveal').click(); await expect(key).toHaveAttribute('type', 'text');
+  await toggle.click(); await expect(key).toHaveAttribute('type', 'password');
+  await expect(page.locator('#service-name')).toHaveText('未配置');
+  await toggle.click(); await page.locator('#save').click();
+  await expect(page.locator('#notice')).toContainText('未获得');
+  await expect(page.locator('#save')).toBeEnabled();
+  expect(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth)).toBe(true);
+  await page.reload();
+  await expect(key).toHaveAttribute('type', 'password');
+  await expect(key).toHaveValue(sampleKey); await expect(model).toHaveValue(sampleModel);
+  await page.locator('#discard-draft').click(); await expect(key).toHaveValue('');
+  await page.reload();
+  await expect(page.locator('#settings-form')).toBeVisible();
+  await expect(page.locator('#draft-state')).toBeHidden();
+  await expect(key).toHaveValue('');
+  await expect(model).not.toHaveValue(sampleModel);
+});
+
+test('boundary: session storage failure leaves a recoverable form and explicit save persists independently', async ({ page, preview }) => {
+  await page.goto(preview + '/preview/popup.html?scenario=draft-error');
+  await page.locator('#base-url').fill('https://example.test/v1');
+  await page.locator('#model').fill('draft-recovery');
+  await page.locator('#api-key').fill('fixture-only-key');
+  await expect(page.locator('#draft-notice')).toContainText('暂存失败');
+  await page.locator('#test').click();
+  await expect(page.locator('#notice')).toContainText('连接成功');
+  await expect(page.locator('#draft-notice')).toContainText('暂存失败');
+  await page.locator('#save').click();
+  await expect(page.locator('#popup-preview-closed')).toBeVisible();
+  await page.reload();
+  await expect(page.locator('#service-name')).toHaveText('draft-recovery');
+  await expect(page.locator('#draft-state')).toBeHidden();
 });

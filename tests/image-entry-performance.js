@@ -13,7 +13,7 @@ Object.defineProperty(window, 'chrome', { configurable: true, value: { runtime: 
 const canvas = document.createElement('canvas'); canvas.width = 320; canvas.height = 160;
 const context = canvas.getContext('2d'); context.fillStyle = '#e4ecf8'; context.fillRect(0, 0, 320, 160); context.fillStyle = '#213c62'; context.font = '24px sans-serif'; context.fillText('Generic image component', 12, 80);
 large.src = small.src = canvas.toDataURL(); await Promise.all([large.decode(), small.decode()]);
-await import('/extension/lib/page-shared.js'); await import('/extension/lib/image-entry.js');
+await import('/extension/lib/errors-shared.js'); await import('/extension/lib/page-shared.js'); await import('/extension/lib/image-entry.js');
 const originalRead = OpenTransAIPage.canvasImage;
 OpenTransAIPage.canvasImage = async canvas => { metrics.pixels++; return originalRead(canvas); };
 const entries = OpenTransAIPage.createEntries();

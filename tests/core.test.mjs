@@ -6,6 +6,24 @@ import { chooseTargetLanguage, validateSettings, parseTranslation, buildRequest,
 const config = (extra = {}) => ({ ...DEFAULT_SETTINGS, apiKey: 'test-key-only', ...extra });
 const result = { sourceLanguage: 'en', targetLanguage: 'zh-CN', translation: '保持好奇。' };
 
+test('选区按 Unicode 码点限制原文，保留扩展汉字、表情和组合字符', () => {
+  for (const text of ['𠀀'.repeat(6001), '𠀀'.repeat(12_000), '文'.repeat(11_999) + '😀',
+    '文'.repeat(11_999) + '𠀀', '文'.repeat(11_995) + 'e\u0301👩‍💻']) {
+    const request = buildRequest(config(), text);
+    assert.equal(JSON.parse(request.body.messages[1].content).text, text);
+    if (Array.from(text).length === 12_000) assert.throws(() => buildRequest(config(), text + '😀'), { code: 'LIMIT' });
+  }
+});
+
+test('JSON 译文按解码后的码点计数，超长错误只记录长度', () => {
+  const translation = '𠀀'.repeat(100_000);
+  const parse = value => parseTranslation(JSON.stringify({ ...result, translation: value }), 'zh-CN');
+  assert.equal(parse(translation).translation, translation);
+  assert.throws(() => parse(translation + '😀'), {
+    code: 'LIMIT', diagnostic: { step: 'result_json', reason: 'output_limit', responseType: 'string', responseChars: 100_001 },
+  });
+});
+
 test('同语言和地域变体转英语，其他语言转默认语言', () => {
   assert.equal(chooseTargetLanguage('zh-TW', 'zh-CN'), 'en');
   assert.equal(chooseTargetLanguage('en-US', 'en'), 'en');

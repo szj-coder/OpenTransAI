@@ -1,3 +1,5 @@
+import { ERROR_CODES } from './errors.js';
+import './text-limits.js';
 export const DIAGNOSTIC_LIMIT = 100;
 export const DIAGNOSTIC_TTL = 7 * 24 * 60 * 60 * 1000;
 const STORAGE_KEY = 'diagnosticErrors';
@@ -43,7 +45,7 @@ export function describeOutput(raw) {
   const detail = { responseType: typeOf(raw) };
   if (raw === undefined || raw === null) return { ...detail, reason: 'missing_content' };
   if (typeof raw !== 'string') return { ...detail, reason: 'non_string_content' };
-  detail.responseChars = raw.length;
+  detail.responseChars = globalThis.OpenTransAITextLimits.countCharacters(raw);
   if (!raw.trim()) return { ...detail, reason: 'empty_content' };
   if (/^\s*```/.test(raw)) return { ...detail, reason: 'markdown_fence' };
   try {
@@ -82,7 +84,7 @@ const enums = {
   stage: ['recognition', 'translation', 'image_read', 'capture', 'preparation', 'entry'],
   step: ['request', 'http', 'response_json', 'response_content', 'result_json', 'result_text', 'stream', 'validation', 'context_image', 'open_panel', 'begin_capture', 'entry_validation'],
   provider: ['openai', 'custom', 'deepseek', 'anthropic', 'gemini'],
-  code: ['FORMAT', 'AUTH', 'RATE_LIMIT', 'SERVICE', 'CONFIG', 'CONFIG_CHANGED', 'DISABLED', 'PERMISSION', 'LIMIT', 'TIMEOUT', 'UNSUPPORTED_IMAGE', 'IMAGE_READ', 'IMAGE_PERMISSION', 'CAPTURE_CHANGED', 'CAPTURE_PERMISSION', 'CAPTURE_UNAVAILABLE', 'PAGE_CONNECTION', 'PAGE_CHANGED', 'PAGE_RESTRICTED', 'PAGE_PERMISSION', 'EXTENSION_CONTEXT', 'ENTRY_FAILED', 'ENTRY_TIMEOUT'],
+  code: ERROR_CODES,
   reason: Object.keys(DIAGNOSTIC_REASONS),
   previousReason: Object.keys(DIAGNOSTIC_REASONS),
   displayReason: Object.keys(DIAGNOSTIC_REASONS),
@@ -128,6 +130,9 @@ export function createDiagnostics(storage, { ready = Promise.resolve(), now = Da
     add(input, secret) {
       return serial(async () => {
         const entries = await load();
+        if (input.code === 'CANCELLED') return;
+        // A manual retry has a new request ID; retain distinct attempts and stages.
+        if (input.requestId && entries.some(entry => entry.requestId === input.requestId && entry.operation === input.operation && entry.stage === input.stage && entry.code === input.code)) return;
         entries.push(safeRecord({ ...input, id: crypto.randomUUID(), timestamp: now() }, secret));
         await storage.set({ [STORAGE_KEY]: entries.slice(-DIAGNOSTIC_LIMIT) });
         storageFailed = false;

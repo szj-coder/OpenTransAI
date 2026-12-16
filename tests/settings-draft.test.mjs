@@ -99,3 +99,18 @@ test('legacy settings and restored drafts discard thinking without losing other 
   await h.service.handle({ type: 'SET_ENABLED', enabled: false }, sender);
   assert.equal('thinking' in h.local.settings, false);
 });
+
+test('instant default language is trusted, validated, and independent of the service draft and config revision', async () => {
+  const h = fixture(); await saveDraft(h.service);
+  const update = { type: 'SET_DEFAULT_LANGUAGE', defaultLanguage: 'ja' };
+  await assert.rejects(h.service.handle(update, { id: sender.id, tab: { id: 7 }, url: 'https://example.test' }), /权限/);
+  await assert.rejects(h.service.handle({ ...update, defaultLanguage: 'unknown' }, sender));
+  assert.equal(h.local.settings.defaultLanguage, 'zh-CN');
+  const saved = await h.service.handle(update, sender);
+  assert.equal(saved.defaultLanguage, 'ja');
+  const edit = await h.makeService().handle({ type: 'SETTINGS_EDIT' }, sender);
+  assert.equal(edit.configRevision, 'initial'); assert.deepEqual(edit.draft, draft);
+  assert.equal(edit.settings.apiKey, 'saved-fixture-key');
+  await h.service.handle({ type: 'SETTINGS_SAVE', keepLanguage: true, settings: { ...edit.settings, model: 'new-model', defaultLanguage: 'en' } }, sender);
+  assert.equal(h.local.settings.model, 'new-model'); assert.equal(h.local.settings.defaultLanguage, 'ja');
+});

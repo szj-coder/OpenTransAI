@@ -13,7 +13,7 @@ Object.defineProperty(window, 'chrome', { value: { runtime: { id: 'scan-fixture'
   onMessage: { addListener: fn => listeners.add(fn), removeListener: fn => listeners.delete(fn) },
   sendMessage: async () => ({ ok: true, data: { enabled: true, configured: true, configRevision: 'one', defaultLanguage: 'zh-CN' } }),
 } } });
-for (const file of ['errors-shared', 'page-shared', 'inline-progress']) await import('/extension/lib/' + file + '.js');
+for (const file of ['errors-shared', 'text-limits', 'page-shared', 'inline-progress']) await import('/extension/lib/' + file + '.js');
 if ((await fetch('/extension/lib/inline-scan.js')).ok) await import('/extension/lib/inline-scan.js');
 for (const file of ['x-translation', 'reddit-translation']) await import('/extension/lib/' + file + '.js');
 const delay = ms => new Promise(done => setTimeout(done, ms));

@@ -94,13 +94,36 @@ test('image text resembling JSON or a fenced code sample is preserved rather tha
   }
 });
 
+for (const imageLayout of [false, true]) {
+  test(`${imageLayout ? 'image' : 'selection'} stream counts split surrogate pairs once and never previews an oversized result`, async () => {
+    const prefix = '𠀀'.repeat(99_999), allowed = prefix + '😀';
+    for (const excess of ['', '𠀀']) {
+      const previews = [];
+      const chunks = [prefix, '\ud83d', '\ude00', excess];
+      if (!imageLayout) {
+        chunks.unshift('{"sourceLanguage":"mul","targetLanguage":"ja","translation":"');
+        chunks.push('"}');
+      }
+      const wire = chunks.map(part => delta('openai', part)).join('') + finish('openai');
+      const task = translate('Hello', settings, { ...options, imageLayout,
+        onProgress: value => previews.push(value.translation),
+        fetchImpl: async () => new Response(wire, { headers: { 'content-type': 'text/event-stream' } }),
+      });
+      if (excess) await assert.rejects(task, error => error.code === 'LIMIT' &&
+        error.diagnostic.reason === 'output_limit' && error.diagnostic.responseChars === 100_001);
+      else assert.equal((await task).translation, allowed);
+      assert.deepEqual(previews, [prefix, allowed]);
+    }
+  });
+}
+
 test('plain image output validates missing, empty, nonstring and oversized content with safe text diagnostics', async () => {
   for (const [raw, reason] of [[undefined, 'missing_content'], [null, 'missing_content'], ['', 'empty_content'], [' \n\t', 'empty_content'], [123, 'non_string_content'], ['PRIVATE_TEXT'.repeat(10000), 'output_limit']]) {
     await assert.rejects(translate('Hello', settings, { ...options, fetchImpl: async () => jsonResponse('openai', raw) }), error => {
       assert.equal(error.diagnostic.step, 'result_text');
       assert.equal(error.diagnostic.reason, reason);
       assert.doesNotMatch(JSON.stringify(error), /PRIVATE_TEXT|test-only/);
-      return error.code === 'FORMAT';
+      return error.code === (reason === 'output_limit' ? 'LIMIT' : 'FORMAT');
     });
   }
 });
