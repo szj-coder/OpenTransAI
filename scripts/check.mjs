@@ -23,9 +23,18 @@ for (const path of await walk(extension)) {
     const html = await readFile(path, 'utf8');
     assert.doesNotMatch(html, /<script\b(?![^>]*\bsrc=)[^>]*>/i, 'Inline scripts violate MV3 CSP');
     assert.doesNotMatch(html, /\bon(?:click|load|error|submit)=/i, 'Inline handlers violate MV3 CSP');
-    for (const [, src] of html.matchAll(/(?:src|href)="([^"]+)"/g)) {
-      assert(!src.startsWith('http'), 'Runtime resources must be local');
-      await access(resolve(path, '..', src));
+    const ids = new Set(Array.from(html.matchAll(/\sid\s*=\s*(["'])(.*?)\1/gi), match => match[2]));
+    for (const [tag, name] of html.matchAll(/<([a-z][\w-]*)\b[^>]*>/gi)) {
+      for (const [, attr, , value] of tag.matchAll(/\s(src|href)\s*=\s*(["'])(.*?)\2/gi)) {
+        const link = name.toLowerCase() === 'a' && attr.toLowerCase() === 'href';
+        if (link && value.startsWith('#')) {
+          assert(ids.has(value.slice(1)), `Missing link target: ${value}`);
+          continue;
+        }
+        if (link && /^https:\/\//i.test(value)) continue;
+        assert(!/^(?:[a-z][\w+.-]*:|\/\/)/i.test(value), 'Runtime resources must be local');
+        await access(resolve(path, '..', value));
+      }
     }
   }
   if (path.endsWith('.png')) {

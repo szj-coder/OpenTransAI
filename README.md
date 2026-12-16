@@ -29,7 +29,7 @@ OpenTransAI 是一款 Chrome 翻译扩展。选中文字、右键图片或框选
 
 需要 **Chrome 123+**。下载并解压[仓库源码](https://github.com/szj-coder/OpenTransAI)，或克隆到本地。加载扩展无需安装 Node.js。
 
-1. 打开 `chrome://extensions`，开启 **开发者模式**，点击 **加载已解压的扩展程序**。选择源码中的 **`extension/`** 目录。如果用的是打包好的 `OpenTransAI.zip`，请选择解压后的 **`OpenTransAI/`** 目录。
+1. 打开 `chrome://extensions`，开启 **开发者模式**，点击 **加载已解压的扩展程序**。使用源码时选择 **`extension/`** 目录。使用 `OpenTransAI.zip` 时，先将它解压到一个空目录，再选择直接包含 **`manifest.json`** 的目录。
 2. 点击工具栏中的 OpenTransAI 图标。首次打开时，**AI 服务** 会自动展开。按[服务配置表](#配置-ai-服务)选择协议，填写 API 地址、模型 ID 和 API Key。
 3. 点击 **保存**，按提示允许访问服务地址。也可以先点 **测试连接** 并授权，测试成功后仍需保存。
 4. 刷新已打开的普通网页，选中一句英文，点击选区旁的翻译图标。使用默认设置时，浮窗会逐步显示简体中文译文。
@@ -108,8 +108,11 @@ OpenTransAI 是一款 Chrome 翻译扩展。选中文字、右键图片或框选
 npm test          # 单元测试
 npm run check     # 清单、语法、CSP 与资源检查
 npm run preview   # 本地预览 http://127.0.0.1:4173/，使用模拟响应，请勿填写真实 Key
-npm run package   # 检查并生成 dist/OpenTransAI/ 和 dist/OpenTransAI.zip
+npm run package   # 检查并生成本地加载目录和一份 Chrome 网上应用店 ZIP
 ```
+
+- **本地调试**时，首次加载 `dist/OpenTransAI/`。以后每次打包成功，在 `chrome://extensions` 中点击 OpenTransAI 的“重新加载”，再刷新已打开的网页。若加载的是其他解压目录，需先用新包更新那个目录。
+- **提交到 Chrome 网上应用店**时，使用 `npm run verify` 验收通过的 `dist/OpenTransAI.zip`。打包脚本按[商店要求](https://developer.chrome.com/docs/webstore/prepare)将 `manifest.json` 放在 ZIP 根目录，无需重新压缩。包内保留 `LICENSE`、`NOTICE` 和 OpenCC 第三方许可，排除仓库 README 和本地构建记录。
 
 <details>
 <summary>浏览器测试、完整验收与打包校验</summary>
@@ -124,9 +127,9 @@ npm run test:extension   # 加载真实 MV3 扩展
 npm run verify           # 完整验收，通过后更新 dist
 ```
 
-打包先在临时目录核对版本、文件清单、ZIP 完整性与 SHA-256，通过后替换 `dist/`。失败时保留上一份产物。`BUILD_INFO.json` 记录版本、提交、工作区是否有未提交改动及源码摘要。ZIP 摘要见 `dist/OpenTransAI.zip.sha256`。
+打包先在临时目录核对版本、文件清单、ZIP 完整性与 SHA-256，通过后替换 `dist/` 中的产物。校验失败时保留上一份产物。`dist/OpenTransAI/BUILD_INFO.json` 记录版本、提交、工作区是否有未提交改动及包内文件摘要。ZIP 摘要见 `dist/OpenTransAI.zip.sha256`。
 
-`npm run package` 不执行浏览器验收。完整验收期间源码变化会使整轮失败，成功记录见 `test-results/verification.json`。[GitHub Actions](.github/workflows/verify.yml) 在 PR、推送到 main 和手动触发时使用 Node.js 24 完整验收，测试结果及失败截图、trace 保留七天，不自动发布。
+`npm run package` 不执行浏览器验收。`npm run verify` 会解压待提交的 ZIP，用解压后的目录运行 MV3 扩展测试。验收期间源码变化会使整轮失败，成功记录见 `test-results/verification.json`。[GitHub Actions](.github/workflows/verify.yml) 在 PR、推送到 main 和手动触发时使用 Node.js 24 完整验收，测试结果及失败截图、trace 保留七天，不自动发布。
 
 </details>
 

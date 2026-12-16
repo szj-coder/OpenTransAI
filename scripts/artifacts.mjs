@@ -22,9 +22,18 @@ export async function sourceSnapshot(root = projectRoot) {
   const sources = new Map();
   for (const name of await filesUnder(join(root, 'extension'))) {
     assert(!/(^|\/)(?:\.|tests?\b|node_modules\b)|(?:fixture|adapter|\.test\.)/i.test(name), `Development file rejected: ${name}`);
+    assert(!/^-|\.(?:pem|crx|zip|sha256)$/i.test(name), `Invalid package file rejected: ${name}`);
+    assert(!/^(?:README\.md|BUILD_INFO\.json|LICENSE|NOTICE)$/i.test(name), `Reserved file rejected: ${name}`);
+    assert(name === 'manifest.json' || !/(^|\/)manifest\.json$/i.test(name), `Extra manifest rejected: ${name}`);
     sources.set(name, join(root, 'extension', name));
   }
-  for (const name of ['README.md', 'LICENSE', 'NOTICE']) {
+  assert(sources.has('manifest.json'), 'Missing root manifest.json');
+  if (sources.has('vendor/opencc-js/full.js')) {
+    for (const name of ['LICENSE', 'LICENSES/Apache-2.0.txt', 'THIRD_PARTY_LICENSES.md']) {
+      assert(sources.has('vendor/opencc-js/' + name), `Missing OpenCC license: ${name}`);
+    }
+  }
+  for (const name of ['LICENSE', 'NOTICE']) {
     assert((await lstat(join(root, name))).isFile(), `${name} must be a regular file`);
     sources.set(name, join(root, name));
   }
@@ -56,7 +65,8 @@ export async function stagePackage(root = projectRoot) {
     try { commit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }).trim(); dirty = Boolean(execFileSync('git', ['status', '--porcelain'], { cwd: root, encoding: 'utf8' }).trim()); } catch { /* A source archive may have no Git metadata. */ }
     const info = { formatVersion: 1, version: pkg.version, commit, dirty, sourceDigest: snapshot.digest, files: snapshot.hashes };
     await writeFile(join(folder, 'BUILD_INFO.json'), JSON.stringify(info, null, 2) + '\n');
-    execFileSync('zip', ['-Xq', zip, ...[...Object.keys(snapshot.hashes), 'BUILD_INFO.json'].sort().map(name => 'OpenTransAI/' + name)], { cwd: staging });
+    // Only the snapshot belongs in the Web Store ZIP. Build metadata stays in the local directory.
+    execFileSync('zip', ['-Xq', zip, ...Object.keys(snapshot.hashes).sort()], { cwd: folder });
     const candidate = { root, staging, folder, zip, info };
     await verifyPackage(candidate); return candidate;
   } catch (error) { await rm(staging, { recursive: true, force: true }); throw error; }
@@ -64,20 +74,21 @@ export async function stagePackage(root = projectRoot) {
 export async function verifyPackage(candidate) {
   const snapshot = await sourceSnapshot(candidate.root);
   const info = JSON.parse(await readFile(join(candidate.folder, 'BUILD_INFO.json')));
+  if (candidate.info) assert.deepEqual(info, candidate.info, 'Local build metadata changed after packaging');
   assert.equal(info.formatVersion, 1);
   assert.equal(info.version, JSON.parse(await readFile(join(candidate.root, 'package.json'))).version);
   assert.equal(typeof info.dirty, 'boolean');
   assert.equal(info.sourceDigest, snapshot.digest, 'Source changed after packaging');
   assert.deepEqual(info.files, snapshot.hashes, 'Build manifest differs from source');
-  const expected = [...Object.keys(snapshot.hashes), 'BUILD_INFO.json'].sort();
-  assert.deepEqual(await filesUnder(candidate.folder), expected, 'Missing or extra artifact files');
+  const expected = Object.keys(snapshot.hashes).sort();
+  assert.deepEqual(await filesUnder(candidate.folder), [...expected, 'BUILD_INFO.json'].sort(), 'Missing or extra artifact files');
   execFileSync('unzip', ['-tqq', candidate.zip]);
   const members = execFileSync('unzip', ['-Z1', candidate.zip], { encoding: 'utf8' }).trim().split('\n');
-  assert.deepEqual(members.sort(), expected.map(name => 'OpenTransAI/' + name).sort(), 'Missing, duplicate or extra ZIP entries');
+  assert.deepEqual(members.sort(), expected, 'Missing, duplicate or extra ZIP entries');
   for (const name of expected) {
     const bytes = await readFile(join(candidate.folder, name));
-    if (name !== 'BUILD_INFO.json') assert.equal(sha256(bytes), snapshot.hashes[name], `Source mismatch: ${name}`);
-    assert.equal(sha256(execFileSync('unzip', ['-p', candidate.zip, 'OpenTransAI/' + name], { maxBuffer: 32 * 1024 * 1024 })), sha256(bytes), `ZIP mismatch: ${name}`);
+    assert.equal(sha256(bytes), snapshot.hashes[name], `Source mismatch: ${name}`);
+    assert.equal(sha256(execFileSync('unzip', ['-p', candidate.zip, name], { maxBuffer: 32 * 1024 * 1024 })), snapshot.hashes[name], `ZIP mismatch: ${name}`);
   }
   return { files: expected.length, sourceDigest: snapshot.digest, zipSha256: sha256(await readFile(candidate.zip)) };
 }
